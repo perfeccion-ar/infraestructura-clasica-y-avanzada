@@ -1,7 +1,7 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: persistent-volume-local
+  name: persistent-volume-local-example
   labels:
     name: persistent-volume-local-example
     purpose: testing
@@ -34,9 +34,3 @@ spec:
         - name: local
           hostPath:
             path: /usr/share/nginx/html
-
-
-
-
-
-

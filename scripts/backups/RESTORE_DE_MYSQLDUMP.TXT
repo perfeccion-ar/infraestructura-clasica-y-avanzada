@@ -1,0 +1,10 @@
+Para restaurar y no romper acentosa no usar <
+Fuente: http://makandracards.com/makandra/595-dumping-and-importing-from-to-mysql-in-an-utf-8-safe-way
+
+es decir, con nuestros backups hacer:
+
+1) mysql -uroot -p --default-character-set=utf8
+2) source archivo.sql
+
+Nota: file -bi informa el tipo de codificación.
+
