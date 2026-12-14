@@ -10,7 +10,7 @@ for service in balancer h hetzner01 j m2 alb05; do
   mkdir -p "$scratch/root/backup/dumps/$service" "$scratch/mnt/disco2/root/backup/dumps/$service"
 done
 for i in 1 2 3 4; do : >"$scratch/mnt/disco2/root/backup/dumps/balancer/balancer-container-$i"; done
-if [[ "${1:-}" == disk-valid || "${1:-}" == disk-unrelated-nouuid ]]; then
+if [[ "${1:-}" == disk-valid || "${1:-}" == disk-unrelated-nouuid || "${1:-}" == disk-conflict ]]; then
   for entry in balancer:balancer-files h:h-container h:h-files h:wordpresshostelbase \
     hetzner01:hetzner01 j:j-container j:j-files j:joomlaeimbase \
     m2:m2-container m2:m2-files m2:moodle2_recuperada_contabo3; do
@@ -27,7 +27,13 @@ if [[ "${1:-}" == disk-valid || "${1:-}" == disk-unrelated-nouuid ]]; then
 fi
 if [[ "${1:-}" != disk-missing ]]; then
   if [[ "${1:-}" == disk-invalid-uuid ]]; then disk_uuid='bad uuid'; else disk_uuid='1111-2222'; fi
-  printf "BACKUP_DISK_UUID='%s'\nBACKUP_DISK_FSTYPE='ext4'\n" "$disk_uuid" >"$scratch/root/.config/hetzner01-backup/.env"
+  if [[ "${1:-}" != disk-old-only ]]; then
+    printf "BACKUP_DISK_UUID='%s'\nBACKUP_DISK_FSTYPE='ext4'\n" "$disk_uuid" >"$scratch/.env"
+  fi
+  if [[ "${1:-}" == disk-old-only || "${1:-}" == disk-conflict ]]; then
+    printf "BACKUP_DISK_UUID='1111-2222'\nBACKUP_DISK_FSTYPE='ext4'\n" >"$scratch/root/.config/hetzner01-backup/.env"
+    if [[ "${1:-}" == disk-conflict ]]; then printf 'return 77\n' >>"$scratch/root/.config/hetzner01-backup/.env"; fi
+  fi
 fi
 if [[ "${1:-}" == disk-symlink ]]; then
   mv "$scratch/mnt/disco2/root/backup/dumps" "$scratch/displaced-dumps"
@@ -166,7 +172,7 @@ env -i HOME="$scratch" TMPDIR="$scratch/tmp" PATH="$scratch/bin:/usr/bin:/bin" M
 rc=$?
 set -e
 
-if [[ "${1:-}" == disk-valid || "${1:-}" == disk-unrelated-nouuid ]]; then
+if [[ "${1:-}" == disk-valid || "${1:-}" == disk-unrelated-nouuid || "${1:-}" == disk-conflict ]]; then
   if [[ "$rc" != 0 ]]; then
     echo 'Validated disk cleanup failed' >&2
     grep '^ERROR:' "$scratch/output" >&2 || :
@@ -178,7 +184,7 @@ fi
 for fingerprint in "$other" "$unaliased" "$shared" "$vm" "$public"; do
   cmp -s <(printf 'original-image-%s\n' "$fingerprint") "$scratch/state/$fingerprint" || { echo 'Unrelated image changed' >&2; exit 1; }
 done
-if [[ "${1:-}" != disk-valid && "${1:-}" != disk-unrelated-nouuid ]] && grep -q '^rm ' "$scratch/commands"; then echo 'Disk file deletion ran after a rejected mount' >&2; exit 1; fi
+if [[ "${1:-}" != disk-valid && "${1:-}" != disk-unrelated-nouuid && "${1:-}" != disk-conflict ]] && grep -q '^rm ' "$scratch/commands"; then echo 'Disk file deletion ran after a rejected mount' >&2; exit 1; fi
 
 case "${1:-}" in
   owned)
@@ -199,15 +205,15 @@ case "${1:-}" in
   changed)
     [[ -e "$scratch/state/$owned" && ! -e "$scratch/state/$second" ]] || { echo 'Changed aliases were not handled safely' >&2; exit 1; }
     ;;
-  disk-valid|disk-unrelated-nouuid)
+  disk-valid|disk-unrelated-nouuid|disk-conflict)
     grep -Fq 'mount UUID=1111-2222 ' "$scratch/commands" || { echo 'Cleanup did not mount configured UUID' >&2; exit 1; }
     grep -q '^umount ' "$scratch/commands" || { echo 'Cleanup did not release its mount' >&2; exit 1; }
     ;;
-  disk-missing|disk-invalid-uuid|disk-wrong-uuid|disk-wrong-fstype|disk-preexisting|disk-descendant-mounted|disk-device-already|disk-findmnt-error|disk-invalid-json|disk-empty-mounts|disk-no-root|disk-unknown-device|disk-symlink|disk-parent-symlink|disk-mount-fail|disk-signal)
+  disk-missing|disk-old-only|disk-invalid-uuid|disk-wrong-uuid|disk-wrong-fstype|disk-preexisting|disk-descendant-mounted|disk-device-already|disk-findmnt-error|disk-invalid-json|disk-empty-mounts|disk-no-root|disk-unknown-device|disk-symlink|disk-parent-symlink|disk-mount-fail|disk-signal)
     if [[ "$1" == disk-wrong-uuid || "$1" == disk-wrong-fstype || "$1" == disk-symlink || "$1" == disk-signal ]]; then
       grep -q '^umount ' "$scratch/commands" || { echo 'Cleanup did not release its rejected mount' >&2; exit 1; }
     fi
-    if [[ "$1" == disk-missing || "$1" == disk-invalid-uuid || "$1" == disk-preexisting || "$1" == disk-descendant-mounted || "$1" == disk-device-already || "$1" == disk-findmnt-error || "$1" == disk-invalid-json || "$1" == disk-empty-mounts || "$1" == disk-no-root || "$1" == disk-unknown-device || "$1" == disk-parent-symlink ]]; then
+    if [[ "$1" == disk-missing || "$1" == disk-old-only || "$1" == disk-invalid-uuid || "$1" == disk-preexisting || "$1" == disk-descendant-mounted || "$1" == disk-device-already || "$1" == disk-findmnt-error || "$1" == disk-invalid-json || "$1" == disk-empty-mounts || "$1" == disk-no-root || "$1" == disk-unknown-device || "$1" == disk-parent-symlink ]]; then
       if grep -q '^mount ' "$scratch/commands"; then echo 'Unexpected mount attempt' >&2; exit 1; fi
       if grep -q '^umount ' "$scratch/commands"; then echo 'Unowned mount was released' >&2; exit 1; fi
     fi

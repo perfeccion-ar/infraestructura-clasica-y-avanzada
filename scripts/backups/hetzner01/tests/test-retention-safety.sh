@@ -9,7 +9,7 @@ mkdir -p "$scratch/bin" "$scratch/tmp" "$scratch/root/.config/hetzner01-backup" 
 for service in balancer h hetzner01 j m2 alb05; do
   mkdir -p "$scratch/root/backup/dumps/$service" "$scratch/mnt/disco2/root/backup/dumps/$service"
 done
-printf "BACKUP_DISK_UUID='1111-2222'\nBACKUP_DISK_FSTYPE='ext4'\n" >"$scratch/root/.config/hetzner01-backup/.env"
+printf "BACKUP_DISK_UUID='1111-2222'\nBACKUP_DISK_FSTYPE='ext4'\n" >"$scratch/.env"
 # shellcheck source=/dev/null
 source "$script_dir/tests/mock-paths.sh"
 rewrite_backup_paths "$script_dir/limpiar.sh" "$scratch/limpiar.sh" "$scratch"

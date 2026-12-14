@@ -46,7 +46,7 @@ if ! source "$SCRIPT_DIR/backup-settings.sh"; then
   exit 78
 fi
 EARLY_FAILURE='Backup environment is missing or invalid'
-if ! load_backup_environment "/root/.config/hetzner01-backup/.env"; then
+if ! load_backup_environment "$SCRIPT_DIR/.env"; then
   exit 78
 fi
 

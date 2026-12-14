@@ -34,7 +34,7 @@ for service in certificados alb05 j site-eim h m2 balancer; do
   printf 'known-good\n' >"$scratch/root/backup/dumps/$service/$service-files-$(date +%F)$extension"
   printf 'known-good\n' >"$scratch/root/backup/dumps/$service/$service-container-$(date +%F).tar.gz"
 done
-cat >"$scratch/root/.config/hetzner01-backup/.env" <<'EOF'
+cat >"$scratch/.env" <<'EOF'
 ALB05_DB_PASSWORD='synthetic'
 SITE_EIM_DB_PASSWORD='synthetic'
 BACKUP_DISK_UUID='1111-2222'

@@ -94,22 +94,26 @@ for command in mail stat findmnt jq lxc tar mkdir mount umount scp ssh rsync flo
   ln -s mock "$scratch/bin/$command"
 done
 
-if [[ "${1:-}" != missing ]]; then
-  cat >"$scratch/root/.config/hetzner01-backup/.env" <<'EOF'
+if [[ "${1:-}" != missing && "${1:-}" != old-only ]]; then
+  cat >"$scratch/.env" <<'EOF'
 ALB05_DB_PASSWORD='synthetic'
 SITE_EIM_DB_PASSWORD='synthetic'
 printf 'synthetic-secret-must-not-be-logged\n'
 EOF
   if [[ "${1:-}" != disk-missing ]]; then
     if [[ "${1:-}" == disk-invalid-uuid ]]; then disk_uuid='bad uuid'; else disk_uuid='1111-2222'; fi
-    printf "BACKUP_DISK_UUID='%s'\nBACKUP_DISK_FSTYPE='ext4'\n" "$disk_uuid" >>"$scratch/root/.config/hetzner01-backup/.env"
+    printf "BACKUP_DISK_UUID='%s'\nBACKUP_DISK_FSTYPE='ext4'\n" "$disk_uuid" >>"$scratch/.env"
   fi
   if [[ "${1:-}" == signal ]]; then
-    printf 'kill -TERM $$\n' >>"$scratch/root/.config/hetzner01-backup/.env"
+    printf 'kill -TERM $$\n' >>"$scratch/.env"
   fi
   if [[ "${1:-}" == config-fail ]]; then
-    printf 'return 77\n' >>"$scratch/root/.config/hetzner01-backup/.env"
+    printf 'return 77\n' >>"$scratch/.env"
   fi
+fi
+if [[ "${1:-}" == old-only || "${1:-}" == conflict ]]; then
+  printf "ALB05_DB_PASSWORD='synthetic old'\nSITE_EIM_DB_PASSWORD='synthetic old'\nBACKUP_DISK_UUID='1111-2222'\nBACKUP_DISK_FSTYPE='ext4'\n" >"$scratch/root/.config/hetzner01-backup/.env"
+  if [[ "${1:-}" == conflict ]]; then printf 'return 77\n' >>"$scratch/root/.config/hetzner01-backup/.env"; fi
 fi
 if [[ "${1:-}" == disk-symlink ]]; then
   /bin/rmdir "$scratch/mnt/disco2/root/backup/dumps"
@@ -144,7 +148,7 @@ set -e
 [[ $(wc -l <"$scratch/mail-calls") == 1 ]] || { echo 'Expected exactly one notification' >&2; exit 1; }
 grep -Fxq 'sergio@eim.esc.edu.ar' "$scratch/mail-recipients" || { echo 'Incorrect notification recipient' >&2; exit 1; }
 case "${1:-}" in
-  missing|signal|config-fail)
+  missing|old-only|signal|config-fail)
     expected=78
     [[ "$1" != signal ]] || expected=143
     [[ "$rc" == "$expected" ]] || { echo 'Unexpected initialization exit code' >&2; exit 1; }
@@ -178,7 +182,7 @@ case "${1:-}" in
       if grep -q '^umount ' "$scratch/disk-log"; then echo 'Unowned mount was released' >&2; exit 1; fi
     fi
     ;;
-  success|disk-unrelated-nouuid)
+  success|conflict|disk-unrelated-nouuid)
     [[ "$rc" == 0 ]] || { echo 'Successful mock run failed' >&2; exit 1; }
     grep -Fq '[OK]' "$scratch/mail-calls" || { echo 'Missing success subject' >&2; exit 1; }
     grep -Fq 'synthetic-sensitive-log-marker' "$scratch/output" || { echo 'Log marker was not exercised' >&2; exit 1; }

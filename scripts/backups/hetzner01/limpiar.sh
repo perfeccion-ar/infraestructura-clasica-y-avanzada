@@ -164,7 +164,7 @@ NUMERO_COPIAS=3 # deberia ser suficiente para un mes y medio, la mitad del otro 
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 1
 if ! source "$SCRIPT_DIR/backup-settings.sh" ||
-   ! load_backup_settings /root/.config/hetzner01-backup/.env ||
+   ! load_backup_settings "$SCRIPT_DIR/.env" ||
    ! validate_backup_disk_settings; then
   echo 'Second-disk configuration is missing or invalid; disk retention was not run' >&2
   exit 1

@@ -105,8 +105,11 @@ if load_backup_environment "$scratch/incomplete.env" >"$scratch/output" 2>"$scra
 fi
 grep -Fq 'ALB05_DB_PASSWORD=' "$script_dir/env.example"
 grep -Fq 'SITE_EIM_DB_PASSWORD=' "$script_dir/env.example"
-if ! grep -Fq 'load_backup_environment "/root/.config/hetzner01-backup/.env"' "$script_dir/backup.sh"; then
-    echo 'Credential file is not located outside the backed-up directories' >&2
+# Match the literal variable reference in the scripts.
+# shellcheck disable=SC2016
+if ! grep -Fq 'load_backup_environment "$SCRIPT_DIR/.env"' "$script_dir/backup.sh" ||
+   ! grep -Fq 'load_backup_settings "$SCRIPT_DIR/.env"' "$script_dir/limpiar.sh"; then
+    echo 'Scripts do not use the .env beside them' >&2
     exit 1
 fi
 grep -Fxq '.env' "$script_dir/.gitignore"
