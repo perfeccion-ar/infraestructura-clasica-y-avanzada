@@ -44,13 +44,11 @@ chmod +x "$scratch/bin/"*
 export PATH="$scratch/bin:$PATH" MOCK_ARGS="$scratch/arguments" FAKE_STAT='0:600'
 cat >"$scratch/.env" <<'EOF'
 ALB05_DB_PASSWORD=$'synthetic secret\nwith newline'
-SITE_EIM_DB_PASSWORD='synthetic site secret'
 EOF
 chmod 600 "$scratch/.env"
 
 load_backup_environment "$scratch/.env"
 [[ "$ALB05_DB_PASSWORD" == $'synthetic secret\nwith newline' ]]
-[[ "$SITE_EIM_DB_PASSWORD" == 'synthetic site secret' ]]
 export EXPECTED_PASSWORD="$ALB05_DB_PASSWORD" EXPECTED_DATABASE=camerica
 dump_password_database alb05 "$ALB05_DB_PASSWORD" camerica >"$scratch/output" 2>"$scratch/errors"
 grep -Fxq 'mock database dump' "$scratch/output"
@@ -61,19 +59,24 @@ fi
 EXPECTED_DATABASE=cursos
 export EXPECTED_DATABASE
 dump_password_database alb05 "$ALB05_DB_PASSWORD" cursos >"$scratch/output" 2>"$scratch/errors"
-EXPECTED_PASSWORD="$SITE_EIM_DB_PASSWORD" EXPECTED_DATABASE=wordpress-eim
-export EXPECTED_PASSWORD EXPECTED_DATABASE
-dump_password_database site-eim "$SITE_EIM_DB_PASSWORD" wordpress-eim >"$scratch/output" 2>"$scratch/errors"
-if grep -Fq 'synthetic site secret' "$scratch/arguments" "$scratch/output" "$scratch/errors"; then
-    echo 'The site-eim password leaked into command arguments or output' >&2
-    exit 1
-fi
 export MOCK_FAIL=1
-if dump_password_database site-eim "$SITE_EIM_DB_PASSWORD" wordpress-eim >"$scratch/output" 2>"$scratch/errors"; then
+if dump_password_database alb05 "$ALB05_DB_PASSWORD" camerica >"$scratch/output" 2>"$scratch/errors"; then
     echo 'Failed container command was accepted' >&2
     exit 1
 fi
 unset MOCK_FAIL
+
+printf "ALB05_DB_PASSWORD='synthetic alb05 only'\n" >"$scratch/alb05-only.env"
+if ! load_backup_environment "$scratch/alb05-only.env"; then
+    echo 'Retired site-eim password is still required' >&2
+    exit 1
+fi
+printf "ALB05_DB_PASSWORD='synthetic alb05'\nexport SITE_EIM_DB_PASSWORD='synthetic legacy'\n" >"$scratch/legacy.env"
+load_backup_environment "$scratch/legacy.env"
+if /bin/bash -c '[[ -v SITE_EIM_DB_PASSWORD ]]'; then
+    echo 'Retired site-eim credential was exported to child processes' >&2
+    exit 1
+fi
 
 FAKE_STAT='0:644'
 export FAKE_STAT
@@ -98,13 +101,16 @@ if load_backup_environment "$scratch/link" >"$scratch/output" 2>"$scratch/errors
     echo 'Symlinked .env was accepted' >&2
     exit 1
 fi
-printf "ALB05_DB_PASSWORD='synthetic secret'\n" >"$scratch/incomplete.env"
+printf "SITE_EIM_DB_PASSWORD='synthetic legacy secret'\n" >"$scratch/incomplete.env"
 if load_backup_environment "$scratch/incomplete.env" >"$scratch/output" 2>"$scratch/errors"; then
     echo 'Incomplete .env was accepted' >&2
     exit 1
 fi
 grep -Fq 'ALB05_DB_PASSWORD=' "$script_dir/env.example"
-grep -Fq 'SITE_EIM_DB_PASSWORD=' "$script_dir/env.example"
+if grep -Fq 'SITE_EIM_DB_PASSWORD=' "$script_dir/env.example"; then
+    echo 'Retired site-eim password remains in the configuration example' >&2
+    exit 1
+fi
 # Match the literal variable reference in the scripts.
 # shellcheck disable=SC2016
 if ! grep -Fq 'load_backup_environment "$SCRIPT_DIR/.env"' "$script_dir/backup.sh" ||

@@ -17,7 +17,7 @@ mkdir -p "$scratch/bin" "$scratch/tmp" "$scratch/home" "$scratch/state" "$scratc
 source "$script_dir/tests/mock-paths.sh"
 rewrite_backup_paths "$script_dir/backup.sh" "$scratch/backup.sh" "$scratch"
 cp "$script_dir/backup-settings.sh" "$scratch/backup-settings.sh"
-for name in certificados alb05 j site-eim h m2 balancer hetzner01 contabo1; do
+for name in certificados alb05 j h m2 balancer hetzner01 contabo1 site-eim; do
   mkdir -p "$scratch/root/backup/dumps/$name" "$scratch/mnt/disco2/root/backup/dumps/$name"
 done
 printf 'synthetic archive content\n' >"$scratch/archive-content"
@@ -28,7 +28,7 @@ printf 'existing-remote-partial\n' >"$scratch/remote-partial-existing"
 printf 'existing-contabo-copy\n' >"$scratch/remote-contabo"
 printf 'new-contabo-copy\n' >"$scratch/root/backup/dumps/contabo1/backup-1-de-mes.tgz"
 if [[ "${1:-}" == contabo-missing ]]; then /bin/rm "$scratch/root/backup/dumps/contabo1/backup-1-de-mes.tgz"; fi
-for service in certificados alb05 j site-eim h m2 balancer; do
+for service in certificados alb05 j h m2 balancer; do
   extension=.tar.gz
   [[ "$service" != m2 && "$service" != balancer ]] || extension=.tgz
   printf 'known-good\n' >"$scratch/root/backup/dumps/$service/$service-files-$(date +%F)$extension"
@@ -36,18 +36,19 @@ for service in certificados alb05 j site-eim h m2 balancer; do
 done
 cat >"$scratch/.env" <<'EOF'
 ALB05_DB_PASSWORD='synthetic'
-SITE_EIM_DB_PASSWORD='synthetic'
 BACKUP_DISK_UUID='1111-2222'
 BACKUP_DISK_FSTYPE='ext4'
 EOF
 printf 'known-good\n' >"$scratch/root/backup/dumps/alb05/camerica-$(date +%F).sql.gz"
 printf 'known-good\n' >"$scratch/root/backup/dumps/alb05/cursos-$(date +%F).sql.gz"
 printf 'known-good\n' >"$scratch/root/backup/dumps/hetzner01/hetzner01-$(date +%F).tar.gz"
-for pair in 'j:joomlaeimbase' 'site-eim:wordpress-eim' 'h:wordpresshostelbase' 'm2:moodle2_recuperada_contabo3'; do
+for pair in 'j:joomlaeimbase' 'h:wordpresshostelbase' 'm2:moodle2_recuperada_contabo3'; do
   service=${pair%%:*}
   db=${pair#*:}
   printf 'known-good\n' >"$scratch/root/backup/dumps/$service/$db-$(date +%F).sql.gz"
 done
+printf 'historical-primary\n' >"$scratch/root/backup/dumps/site-eim/historical-backup"
+printf 'historical-secondary\n' >"$scratch/mnt/disco2/root/backup/dumps/site-eim/historical-backup"
 
 cat >"$scratch/bin/mock" <<'EOF'
 #!/usr/bin/env bash
@@ -123,7 +124,7 @@ case "$name" in
       if [[ "$MOCK_CASE" == "container-signal-$2" ]]; then kill -TERM "$PPID"; fi
     elif [[ "$1" == image && "${2:-}" == export ]]; then
       service=''
-      for candidate in certificados alb05 j site-eim h m2 balancer; do
+      for candidate in certificados alb05 j h m2 balancer; do
         if [[ "$3" == "$candidate-"* ]]; then service=$candidate; break; fi
       done
       [[ "$MOCK_CASE" != "container-export-$service" ]] || exit 42
@@ -134,7 +135,7 @@ case "$name" in
       fi
       if [[ "$MOCK_CASE" == "container-extra-$service" ]]; then : >"$4.rootfs"; fi
     elif [[ "$1" == image && "${2:-}" == rm ]]; then
-      for candidate in certificados alb05 j site-eim h m2 balancer; do
+      for candidate in certificados alb05 j h m2 balancer; do
         if [[ "$3" == "$candidate-"* && "$MOCK_CASE" == "container-image-clean-$candidate" ]]; then exit 42; fi
       done
     else echo synthetic; fi ;;
@@ -302,7 +303,7 @@ for db in camerica cursos; do
     echo 'Stale same-day artifact was uploaded' >&2; exit 1
   fi
 done
-for service in certificados alb05 j site-eim h m2 balancer; do
+for service in certificados alb05 j h m2 balancer; do
   extension=.tar.gz
   [[ "$service" != m2 && "$service" != balancer ]] || extension=.tgz
   cmp -s <(printf 'known-good\n') "$scratch/root/backup/dumps/$service/$service-files-$(date +%F)$extension" || { echo 'Existing file backup was changed' >&2; exit 1; }
@@ -320,6 +321,19 @@ if grep -F 'scp ' "$scratch/commands" | grep -Fq "hetzner01-$(date +%F).tar.gz";
 fi
 
 case "${1:-}" in
+  retired-site)
+    [[ "$rc" == 0 ]] || { echo 'Retired-service check did not complete successfully' >&2; exit 1; }
+    if grep -Eq 'site-eim|wordpress-eim' "$scratch/commands"; then
+      echo 'Retired site-eim is still used by the backup' >&2
+      exit 1
+    fi
+    grep -Eq '^scp .*camerica.*\.partial' "$scratch/commands" || { echo 'Alb05 backup was skipped' >&2; exit 1; }
+    cmp -s <(printf 'historical-primary\n') "$scratch/root/backup/dumps/site-eim/historical-backup" || { echo 'Historical primary backup changed' >&2; exit 1; }
+    cmp -s <(printf 'historical-secondary\n') "$scratch/mnt/disco2/root/backup/dumps/site-eim/historical-backup" || { echo 'Historical second-disk backup changed' >&2; exit 1; }
+    if find "$scratch/root/backup/dumps/site-eim" "$scratch/mnt/disco2/root/backup/dumps/site-eim" -name '.backup-set-*.manifest' -print | grep -q .; then
+      echo 'A retired service set record was created' >&2; exit 1
+    fi
+    ;;
   set-success|set-db-fail|set-disk-fail|set-disk-corrupt|set-hash-fail|set-manifest-fail|set-publish-fail|set-race-hash)
     primary="$scratch/root/backup/dumps"
     secondary="$scratch/mnt/disco2/root/backup/dumps"
@@ -328,7 +342,7 @@ case "${1:-}" in
     else
       [[ "$rc" != 0 ]] || { echo 'Incomplete set run reported success' >&2; exit 1; }
     fi
-    for service in certificados alb05 j site-eim h m2 balancer hetzner01; do
+    for service in certificados alb05 j h m2 balancer hetzner01; do
       for root in "$primary" "$secondary"; do
         count=$(find "$root/$service" -maxdepth 1 -name '.backup-set-*.manifest' -type f | wc -l)
         expected=1
@@ -416,7 +430,7 @@ case "${1:-}" in
   disk-rsync-fail)
     [[ "$rc" != 0 ]] || { echo 'Second-disk transfer failure reported success' >&2; exit 1; }
     grep -Eq '^FAIL \| rc=42 \| .*Sync validated artifact dumps/certificados/certificados-files-' "$scratch/mail-body" || { echo 'Failed second-disk artifact missing from email' >&2; exit 1; }
-    [[ $(grep -c '^rsync .*--files-from=' "$scratch/commands") == 21 ]] || { echo 'Second-disk failure prevented sibling artifact transfers' >&2; exit 1; }
+    [[ $(grep -c '^rsync .*--files-from=' "$scratch/commands") == 18 ]] || { echo 'Second-disk failure prevented sibling artifact transfers' >&2; exit 1; }
     grep -Eq '^rsync .*root/scripts' "$scratch/commands" || { echo 'Independent second-disk sync was skipped' >&2; exit 1; }
     grep -q '^umount ' "$scratch/commands" || { echo 'Second disk was not released after transfer failure' >&2; exit 1; }
     ;;
@@ -438,11 +452,10 @@ case "${1:-}" in
     grep -Eq '^dumps/alb05/cursos-' "$scratch/sync-files" || { echo 'Valid sibling database was skipped' >&2; exit 1; }
     cmp -s <(printf 'outside-sentinel\n') "$scratch/outside-sentinel" || { echo 'Symlink target changed' >&2; exit 1; }
     ;;
-  dump-joomlaeimbase|dump-wordpress-eim|dump-wordpresshostelbase|dump-moodle2_recuperada_contabo3|validate-*|scp-*|mv-*)
+  dump-joomlaeimbase|dump-wordpresshostelbase|dump-moodle2_recuperada_contabo3|validate-*|scp-*|mv-*)
     db=${1#*-}
     case "$db" in
       joomlaeimbase) service=j ;;
-      wordpress-eim) service=site-eim ;;
       wordpresshostelbase) service=h ;;
       moodle2_recuperada_contabo3) service=m2 ;;
     esac
@@ -471,7 +484,6 @@ case "${1:-}" in
     case "$service" in
       alb05) db=camerica ;;
       j) db=joomlaeimbase ;;
-      site-eim) db=wordpress-eim ;;
       h) db=wordpresshostelbase ;;
       m2) db=moodle2_recuperada_contabo3 ;;
       *) db=cursos ;;
@@ -514,7 +526,7 @@ case "${1:-}" in
     grep -Eq "^FAIL \\| rc=(42|1) \\| .*${service}" "$scratch/mail-body" || { echo 'Container failure missing from email' >&2; exit 1; }
     grep -Eq "^scp .*$service-files.*\\.partial" "$scratch/commands" || { echo 'Sibling file upload was skipped' >&2; exit 1; }
     case "$service" in
-      alb05) db=camerica ;; j) db=joomlaeimbase ;; site-eim) db=wordpress-eim ;;
+      alb05) db=camerica ;; j) db=joomlaeimbase ;;
       h) db=wordpresshostelbase ;; m2) db=moodle2_recuperada_contabo3 ;; *) db=cursos ;;
     esac
     grep -Eq "^scp .*$db.*\\.partial" "$scratch/commands" || { echo 'Independent database upload was skipped' >&2; exit 1; }
@@ -561,7 +573,7 @@ case "${1:-}" in
         [[ "$remote_count" == 2 ]] || { echo 'Same-day rerun reused a remote artifact name' >&2; exit 1; }
       fi
     done
-    for pair in 'j:joomlaeimbase' 'site-eim:wordpress-eim' 'h:wordpresshostelbase' 'm2:moodle2_recuperada_contabo3'; do
+    for pair in 'j:joomlaeimbase' 'h:wordpresshostelbase' 'm2:moodle2_recuperada_contabo3'; do
       service=${pair%%:*}
       db=${pair#*:}
       cmp -s <(printf 'known-good\n') "$scratch/root/backup/dumps/$service/$db-$(date +%F).sql.gz" || { echo 'Existing database backup was changed' >&2; exit 1; }
@@ -572,7 +584,7 @@ case "${1:-}" in
         [[ "$count" == 2 ]] || { echo 'Same-day rerun did not retain two distinct artifacts' >&2; exit 1; }
       fi
     done
-    for service in certificados alb05 j site-eim h m2 balancer; do
+    for service in certificados alb05 j h m2 balancer; do
       extension=.tar.gz
       [[ "$service" != m2 && "$service" != balancer ]] || extension=.tgz
       grep -Eq "^lxc publish $service --alias $service-backup-temporal-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[[:alnum:]]{8}$" "$scratch/commands" || { echo 'Missing descriptive temporary image alias' >&2; exit 1; }
@@ -592,9 +604,9 @@ case "${1:-}" in
       fi
     done
     publish_count=$(grep -c '^lxc publish ' "$scratch/commands")
-    [[ "$publish_count" == "$((expected * 7))" ]] || { echo 'Unexpected number of image publications' >&2; exit 1; }
+    [[ "$publish_count" == "$((expected * 6))" ]] || { echo 'Unexpected number of image publications' >&2; exit 1; }
     rmdir_count=$(grep -c '^ssh .* rmdir /home/' "$scratch/commands")
-    [[ "$rmdir_count" == "$((expected * 22))" ]] || { echo 'Unexpected number of empty staging-directory removals' >&2; exit 1; }
+    [[ "$rmdir_count" == "$((expected * 19))" ]] || { echo 'Unexpected number of empty staging-directory removals' >&2; exit 1; }
     if [[ "$1" == apt-running ]]; then
       for service in alb05 j; do
         grep -Fq "lxc stop $service" "$scratch/commands" || { echo 'Initially running container was not stopped' >&2; exit 1; }
@@ -619,8 +631,8 @@ esac
 grep -Eq '^rsync .*--files-from=' "$scratch/commands" || { echo 'Validated artifacts were not synchronized to the second disk' >&2; exit 1; }
 [[ -s "$scratch/sync-files" ]] || { echo 'Validated artifact list was empty' >&2; exit 1; }
 if [[ "$1" == success || "$1" == rerun || "$1" == apt-running ]]; then
-  expected_artifacts=21
-  [[ "$1" != rerun ]] || expected_artifacts=42
+  expected_artifacts=18
+  [[ "$1" != rerun ]] || expected_artifacts=36
   [[ $(wc -l <"$scratch/sync-files") == "$expected_artifacts" ]] || { echo 'Unexpected current-run artifact count' >&2; exit 1; }
   [[ $(grep -c '^rsync .*--files-from=' "$scratch/commands") == "$expected_artifacts" ]] || { echo 'Artifacts were not synchronized independently' >&2; exit 1; }
 fi

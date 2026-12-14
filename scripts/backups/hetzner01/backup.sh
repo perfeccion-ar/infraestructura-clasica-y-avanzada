@@ -24,7 +24,7 @@ trap 'exit 143' TERM
 
 load_backup_environment() {
   load_backup_settings "$1" || return 1
-  if [[ -z "${ALB05_DB_PASSWORD:-}" || -z "${SITE_EIM_DB_PASSWORD:-}" ]]; then
+  if [[ -z "${ALB05_DB_PASSWORD:-}" ]]; then
     printf 'ERROR: required backup database passwords are missing\n' >&2
     return 1
   fi
@@ -581,7 +581,7 @@ printf 'Backup started: %s\n' "$RUN_STAMP" >>"$SUMMARY_FILE"
 # mkdir -p /tmp/dump_tmp_folder_balancer -p
 
 # Mkdir dump directories
-mkdir -p /root/backup/dumps/j /root/backup/dumps/h /root/backup/dumps/m2 /root/backup/dumps/hetzner01 /root/backup/dumps/alb05 /root/backup/dumps/site-eim /root/backup/dumps/certificados /root/backup/dumps/balancer
+mkdir -p /root/backup/dumps/j /root/backup/dumps/h /root/backup/dumps/m2 /root/backup/dumps/hetzner01 /root/backup/dumps/alb05 /root/backup/dumps/certificados /root/backup/dumps/balancer
 
 ### certificados ###########################################################################################
 
@@ -619,7 +619,6 @@ dump_service_database() {
   local container="$1" database="$2"
   case "$container" in
     alb05) dump_password_database "$container" "$ALB05_DB_PASSWORD" "$database" ;;
-    site-eim) dump_password_database "$container" "$SITE_EIM_DB_PASSWORD" "$database" ;;
     *) /snap/bin/lxc exec "$container" -- mysqldump "$database" ;;
   esac
 }
@@ -737,41 +736,6 @@ if ssh -p 23 u378313-sub1@u378313-sub1.your-storagebox.de mkdir -p j; then
 else
   rc=$?
   record_failure 'Prepare remote backup directory j' "$rc" "$LINENO"
-fi
-
-### site-eim ################################################################################################
-
-# Bases
-
-echo && echo - Bases site-eim
-# Contraseña usada aquí porque hice override con mysql-native-password durante la creación de la base, quitando auth_socket
-# Ver procedimiento en https://gitlab.com/bunker4/infraestructura-clasica/-/wikis/Instalaci%C3%B3n-de-Wordpress-en-una-VPS/P%C3%A1gina-propia-en-Wordpress,-con-Apache2,-MySQL,-PHP-y-phpMyAdmin-(Stack-LAMP)#base-de-datos
-SITE_EIM_DATABASE_ARTIFACT=''
-if capture_database site-eim wordpress-eim; then SITE_EIM_DATABASE_ARTIFACT="$DATABASE_ARTIFACT"; fi
-
-# Files
-
-echo && echo - Files site-eim
-
-SITE_EIM_FILES_ARTIFACT=''
-if capture_container_files site-eim .tar.gz /etc /var/www; then SITE_EIM_FILES_ARTIFACT="$FILE_ARTIFACT"; fi
-
-# Complete container, for quick restore
-
-SITE_EIM_CONTAINER_ARTIFACT=''
-if export_lxd_container_image site-eim; then SITE_EIM_CONTAINER_ARTIFACT="$CONTAINER_ARTIFACT"; fi
-
-echo && echo - site-eim to the StorageBox
-
-echo && echo - Tip: check with ftp u378313-sub1@u378313-sub1.your-storagebox.de
-
-if ssh -p 23 u378313-sub1@u378313-sub1.your-storagebox.de mkdir -p site-eim; then
-  if [[ -n "$SITE_EIM_DATABASE_ARTIFACT" ]]; then upload_database site-eim wordpress-eim "$SITE_EIM_DATABASE_ARTIFACT" || :; fi
-  if [[ -n "$SITE_EIM_FILES_ARTIFACT" ]]; then upload_artifact site-eim 'file artifact site-eim' "$SITE_EIM_FILES_ARTIFACT" || :; fi
-  if [[ -n "$SITE_EIM_CONTAINER_ARTIFACT" ]]; then upload_artifact site-eim 'container artifact site-eim' "$SITE_EIM_CONTAINER_ARTIFACT" || :; fi
-else
-  rc=$?
-  record_failure 'Prepare remote backup directory site-eim' "$rc" "$LINENO"
 fi
 
 ### H ################################################################################################
@@ -968,7 +932,6 @@ record_complete_sets() {
   write_complete_set "$disk" certificados "$CERTIFICADOS_FILES_ARTIFACT" "$CERTIFICADOS_CONTAINER_ARTIFACT" || :
   write_complete_set "$disk" alb05 "$ALB05_CAMERICA_ARTIFACT" "$ALB05_CURSOS_ARTIFACT" "$ALB05_FILES_ARTIFACT" "$ALB05_CONTAINER_ARTIFACT" || :
   write_complete_set "$disk" j "$J_DATABASE_ARTIFACT" "$J_FILES_ARTIFACT" "$J_CONTAINER_ARTIFACT" || :
-  write_complete_set "$disk" site-eim "$SITE_EIM_DATABASE_ARTIFACT" "$SITE_EIM_FILES_ARTIFACT" "$SITE_EIM_CONTAINER_ARTIFACT" || :
   write_complete_set "$disk" h "$H_DATABASE_ARTIFACT" "$H_FILES_ARTIFACT" "$H_CONTAINER_ARTIFACT" || :
   write_complete_set "$disk" m2 "$M2_DATABASE_ARTIFACT" "$M2_FILES_ARTIFACT" "$M2_CONTAINER_ARTIFACT" || :
   write_complete_set "$disk" balancer "$BALANCER_FILES_ARTIFACT" "$BALANCER_CONTAINER_ARTIFACT" || :

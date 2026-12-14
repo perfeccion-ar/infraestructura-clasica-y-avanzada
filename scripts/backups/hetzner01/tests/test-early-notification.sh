@@ -13,7 +13,7 @@ mkdir -p "$scratch/bin" "$scratch/tmp" "$scratch/home" "$scratch/root/scripts" \
 source "$script_dir/tests/mock-paths.sh"
 rewrite_backup_paths "$script_dir/backup.sh" "$scratch/backup.sh" "$scratch"
 cp "$script_dir/backup-settings.sh" "$scratch/backup-settings.sh"
-for name in certificados alb05 j site-eim h m2 balancer hetzner01; do
+for name in certificados alb05 j h m2 balancer hetzner01; do
   mkdir -p "$scratch/root/backup/dumps/$name"
 done
 printf 'synthetic archive content\n' >"$scratch/archive-content"
@@ -22,6 +22,7 @@ printf 'synthetic archive content\n' >"$scratch/archive-content"
 cat >"$scratch/bin/mock" <<'EOF'
 #!/usr/bin/env bash
 name=${0##*/}
+printf '%s\n' "$name" >>"$MOCK_COMMAND_NAMES"
 if [[ "$name" == findmnt || "$name" == mount || "$name" == umount || "$name" == rsync ]]; then
   printf '%s %s\n' "$name" "$*" >>"$MOCK_DISK_LOG"
 fi
@@ -97,7 +98,6 @@ done
 if [[ "${1:-}" != missing && "${1:-}" != old-only ]]; then
   cat >"$scratch/.env" <<'EOF'
 ALB05_DB_PASSWORD='synthetic'
-SITE_EIM_DB_PASSWORD='synthetic'
 printf 'synthetic-secret-must-not-be-logged\n'
 EOF
   if [[ "${1:-}" != disk-missing ]]; then
@@ -110,9 +110,12 @@ EOF
   if [[ "${1:-}" == config-fail ]]; then
     printf 'return 77\n' >>"$scratch/.env"
   fi
+  if [[ "${1:-}" == missing-alb ]]; then
+    printf "ALB05_DB_PASSWORD=''\n" >>"$scratch/.env"
+  fi
 fi
 if [[ "${1:-}" == old-only || "${1:-}" == conflict ]]; then
-  printf "ALB05_DB_PASSWORD='synthetic old'\nSITE_EIM_DB_PASSWORD='synthetic old'\nBACKUP_DISK_UUID='1111-2222'\nBACKUP_DISK_FSTYPE='ext4'\n" >"$scratch/root/.config/hetzner01-backup/.env"
+  printf "ALB05_DB_PASSWORD='synthetic old'\nBACKUP_DISK_UUID='1111-2222'\nBACKUP_DISK_FSTYPE='ext4'\n" >"$scratch/root/.config/hetzner01-backup/.env"
   if [[ "${1:-}" == conflict ]]; then printf 'return 77\n' >>"$scratch/root/.config/hetzner01-backup/.env"; fi
 fi
 if [[ "${1:-}" == disk-symlink ]]; then
@@ -137,7 +140,7 @@ env -i HOME="$scratch/home" TMPDIR="$scratch/tmp" PATH="$scratch/bin:/usr/bin:/b
   MOCK_MAIL_CALLS="$scratch/mail-calls" MOCK_MAIL_BODY="$scratch/mail-body" \
   MOCK_MAIL_RECIPIENTS="$scratch/mail-recipients" \
   MOCK_ARCHIVE="$scratch/archive.tar.gz" MOCK_TMP="$scratch/tmp" \
-  MOCK_CASE="${1:-}" MOCK_DISK_LOG="$scratch/disk-log" MOCK_MOUNTED="$scratch/mounted" MOCK_MOUNTPOINT="$scratch/mnt/disco2" \
+  MOCK_CASE="${1:-}" MOCK_DISK_LOG="$scratch/disk-log" MOCK_COMMAND_NAMES="$scratch/command-names" MOCK_MOUNTED="$scratch/mounted" MOCK_MOUNTPOINT="$scratch/mnt/disco2" \
   MOCK_MAIL_FAIL="$([[ "${1:-}" == mail-fail ]] && echo 1 || echo 0)" \
   MOCK_LOCK_FAIL="$([[ "${1:-}" == lock ]] && echo 1 || echo 0)" \
   /bin/bash "$scratch/backup.sh" >"$scratch/output" 2>&1
@@ -148,12 +151,15 @@ set -e
 [[ $(wc -l <"$scratch/mail-calls") == 1 ]] || { echo 'Expected exactly one notification' >&2; exit 1; }
 grep -Fxq 'sergio@eim.esc.edu.ar' "$scratch/mail-recipients" || { echo 'Incorrect notification recipient' >&2; exit 1; }
 case "${1:-}" in
-  missing|old-only|signal|config-fail)
+  missing|missing-alb|old-only|signal|config-fail)
     expected=78
     [[ "$1" != signal ]] || expected=143
     [[ "$rc" == "$expected" ]] || { echo 'Unexpected initialization exit code' >&2; exit 1; }
     grep -Fq '[ERROR]' "$scratch/mail-calls" || { echo 'Missing error subject' >&2; exit 1; }
     grep -Fqi 'initialization' "$scratch/mail-body" || { echo 'Missing initialization failure in email' >&2; exit 1; }
+    if [[ "$1" == missing-alb ]] && grep -Eq '^(lxc|ssh|mount|rsync)$' "$scratch/command-names"; then
+      echo 'Backup continued after missing alb05 password' >&2; exit 1
+    fi
     ;;
   log-init)
     [[ "$rc" == 70 ]] || { echo 'Unexpected log initialization exit code' >&2; exit 1; }
