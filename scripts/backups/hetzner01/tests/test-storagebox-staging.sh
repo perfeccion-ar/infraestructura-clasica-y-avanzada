@@ -29,6 +29,9 @@ SUMMARY_FILE="$scratch/summary"
 FAILURES=0
 mode=${1:-}
 
+# Capacity reporting is covered by the full mocked workflow tests.
+check_storagebox_capacity() { :; }
+
 if [[ "$mode" == stage-existing ]]; then
   mkdir "$scratch/remote$stage"
   printf 'existing-content\n' >"$scratch/remote$stage/existing"

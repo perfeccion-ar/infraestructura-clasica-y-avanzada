@@ -54,6 +54,7 @@ No ejecutar ninguno de los dos scripts desde este repositorio. Implementar y pro
 - [ ] Rechazar la limpieza cuando una máscara no coincida con ningún archivo, coincida con una ruta inesperada o un directorio enlazado simbólicamente, o incluya cualquier elemento fuera de las raíces de respaldo configuradas.
 - [ ] Ejecutar la retención con suficiente anticipación para garantizar espacio para la siguiente copia de seguridad, conservando el último conjunto de restauración válido conocido hasta que se haya validado su reemplazo.
 - [ ] Añadir comprobaciones previas de capacidad para el sistema de archivos raíz, el espacio temporal de los contenedores, el segundo disco y el destino remoto. Incluir un margen de seguridad y el tamaño esperado de los nuevos artefactos.
+  La versión local alerta al llegar a 20 GiB (interpretación conservadora de 20 GB). Si `/` está por debajo del umbral o no puede medirse, omite nuevas operaciones de creación de artefactos; revisa también el segundo disco y StorageBox y avisa sin detener sus copias. Estas comprobaciones no detienen una escritura grande ya iniciada ni controlan otros procesos, por lo que no garantizan que `/` nunca se llene. La consulta real a StorageBox sigue sin probarse.
 - [ ] Decidir explícitamente si el segundo disco es un espejo o un archivo independiente. Usar una política de eliminación de rsync solo después de esa decisión; no añadir `--delete` sin evaluarlo.
 - [ ] Alertar antes de que la capacidad alcance un nivel crítico, en lugar de esperar a `ENOSPC`.
 

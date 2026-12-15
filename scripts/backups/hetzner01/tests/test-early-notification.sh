@@ -35,6 +35,22 @@ case "$name" in
     /bin/cat >"$MOCK_MAIL_BODY"
     [[ "${MOCK_MAIL_FAIL:-0}" != 1 ]] ;;
   stat) echo '0:600' ;;
+  df)
+    if [[ "$*" == "--output=avail -B1 $MOCK_MOUNTPOINT" ]]; then printf 'Avail\n99999999999\n'; exit 0; fi
+    [[ "$*" == '--output=avail -B1 /' ]] || exit 90
+    case "$MOCK_CASE" in
+      root-space-low) printf 'Avail\n19999999999\n' ;;
+      root-space-boundary) printf 'Avail\n21474836480\n' ;;
+      root-space-invalid) printf 'Avail\nnot-a-number\n' ;;
+      root-space-error) exit 42 ;;
+      root-space-above) printf 'Avail\n21474836481\n' ;;
+      root-space-zero) printf 'Avail\n0\n' ;;
+      root-space-negative) printf 'Avail\n-1\n' ;;
+      root-space-huge) printf 'Avail\n9999999999999999999\n' ;;
+      root-space-multiline) printf 'Avail\n21474836481\n21474836482\n' ;;
+      root-space-empty) printf 'Avail\n' ;;
+      *) printf 'Avail\n99999999999\n' ;;
+    esac ;;
   findmnt)
     if [[ "$*" == *'--json'* ]]; then
       case "$MOCK_CASE" in
@@ -88,12 +104,16 @@ case "$name" in
   tar) if [[ "${1:-}" == -tzf ]]; then exec /bin/tar "$@"; else /bin/cp "$MOCK_ARCHIVE" "$2"; fi ;;
   mkdir) exec /bin/mkdir "$@" ;;
   flock) [[ "${MOCK_LOCK_FAIL:-0}" != 1 ]] ;;
-  ssh) printf 'synthetic-sensitive-log-marker\n' ;;
+  ssh)
+    if [[ "$*" == *' df -Pk /home' ]]; then
+      printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nstorage 200000000 100000000 99999999 50%% /home\n'
+    else printf 'synthetic-sensitive-log-marker\n'; fi ;;
+  timeout) [[ "${1:-}" == 20s ]] || exit 90; shift; exec "$@" ;;
   *) : ;;
 esac
 EOF
 chmod +x "$scratch/bin/mock"
-for command in mail stat findmnt jq lxc tar mkdir mount umount scp ssh rsync flock systemctl; do
+for command in mail stat df findmnt jq lxc tar mkdir mount umount scp ssh rsync flock systemctl timeout; do
   ln -s mock "$scratch/bin/$command"
 done
 
@@ -165,6 +185,13 @@ case "${1:-}" in
     grep -Fq '[ERROR]' "$scratch/mail-calls" || { echo 'Missing error subject' >&2; exit 1; }
     grep -Fqi 'initialization' "$scratch/mail-body" || { echo 'Missing initialization failure in email' >&2; exit 1; }
     ;;
+  root-space-low|root-space-boundary|root-space-invalid|root-space-error|root-space-zero|root-space-negative|root-space-huge|root-space-multiline|root-space-empty)
+    [[ "$rc" != 0 ]] || { echo 'Unsafe root capacity reported success' >&2; exit 1; }
+    grep -Fq '[ERROR]' "$scratch/mail-calls" || { echo 'Root capacity error email missing' >&2; exit 1; }
+    grep -Fqi 'root filesystem space' "$scratch/mail-body" || { echo 'Root capacity error missing from email' >&2; exit 1; }
+    if grep -Eq '^(lxc|ssh|mount|rsync)$' "$scratch/command-names"; then echo 'Backup continued despite unsafe root capacity' >&2; exit 1; fi
+    if find "$scratch/root/scripts" -maxdepth 1 -name 'backup-*.log' -print | grep -q .; then echo 'Root capacity failure created a backup log' >&2; exit 1; fi
+    ;;
   log-init)
     [[ "$rc" == 70 ]] || { echo 'Unexpected log initialization exit code' >&2; exit 1; }
     grep -Fq '[ERROR]' "$scratch/mail-calls" || { echo 'Missing error subject' >&2; exit 1; }
@@ -192,7 +219,7 @@ case "${1:-}" in
       if grep -q '^umount ' "$scratch/disk-log"; then echo 'Unowned mount was released' >&2; exit 1; fi
     fi
     ;;
-  success|missing-alb|conflict|disk-unrelated-nouuid)
+  success|missing-alb|conflict|disk-unrelated-nouuid|root-space-above)
     [[ "$rc" == 0 ]] || { echo 'Successful mock run failed' >&2; exit 1; }
     grep -Fq '[OK]' "$scratch/mail-calls" || { echo 'Missing success subject' >&2; exit 1; }
     grep -Fq 'synthetic-sensitive-log-marker' "$scratch/output" || { echo 'Log marker was not exercised' >&2; exit 1; }

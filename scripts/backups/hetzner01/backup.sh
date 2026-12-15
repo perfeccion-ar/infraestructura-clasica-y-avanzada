@@ -27,6 +27,23 @@ load_backup_environment() {
   load_backup_settings "$1"
 }
 
+filesystem_available_bytes() {
+  local target="$1" output available
+  local -a lines=()
+  if ! output=$(LC_ALL=C df --output=avail -B1 "$target"); then return 1; fi
+  mapfile -t lines <<<"$output"
+  if ((${#lines[@]} != 2)) || [[ "${lines[0]//[[:space:]]/}" != Avail ]]; then return 1; fi
+  available="${lines[1]//[[:space:]]/}"
+  [[ "$available" =~ ^[0-9]{1,18}$ ]] || return 1
+  printf '%s\n' "$available"
+}
+
+root_space_above_minimum() {
+  local available
+  available=$(filesystem_available_bytes /) || return 1
+  ((10#$available > 21474836480))
+}
+
 EARLY_FAILURE='Backup settings helper is missing or invalid'
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 78
 if ! source "$SCRIPT_DIR/backup-settings.sh"; then
@@ -34,6 +51,10 @@ if ! source "$SCRIPT_DIR/backup-settings.sh"; then
 fi
 EARLY_FAILURE='Backup environment is missing or invalid'
 if ! load_backup_environment "$SCRIPT_DIR/.env"; then
+  exit 78
+fi
+EARLY_FAILURE='Root filesystem space is at or below 20 GiB, or cannot be measured'
+if ! root_space_above_minimum; then
   exit 78
 fi
 
@@ -47,6 +68,9 @@ readonly SECOND_DISK_DEVICE="UUID=${SECOND_DISK_UUID}"
 FAILURES=0
 LAST_RC=0
 SECOND_DISK_MOUNTED=0
+ROOT_CAPACITY_ALERT_SENT=0
+SECOND_DISK_CAPACITY_ALERT_SENT=0
+STORAGEBOX_CAPACITY_ALERT_SENT=0
 declare -A PENDING_RESTARTS=()
 declare -A PENDING_IMAGE_ALIASES=()
 declare -A PENDING_EXPORT_DIRS=()
@@ -81,6 +105,64 @@ record_failure() {
     printf 'ERROR: could not append failure to %s\n' "$SUMMARY_FILE" >&2
   fi
   printf 'ERROR: %s (rc=%s, line=%s)\n' "$description" "$rc" "$line" >&2
+}
+
+ensure_root_capacity() {
+  local operation="$1"
+  if root_space_above_minimum; then return 0; fi
+  record_failure "Root filesystem space is at or below 20 GiB, or cannot be measured; skip ${operation}" 1 "$LINENO"
+  if ((ROOT_CAPACITY_ALERT_SENT == 0)); then
+    ROOT_CAPACITY_ALERT_SENT=1
+    if ! printf 'The backup stopped creating root-disk artifacts because free space is at or below 20 GiB, or could not be measured.\n' |
+      mail -s "[ERROR] bunker4 backup ${BACKUP_DATE} - root filesystem space" "$MAIL_TO"; then
+      record_failure 'Send root filesystem space alert' 1 "$LINENO"
+    fi
+  fi
+  return 1
+}
+
+send_capacity_warning() {
+  local message="$1"
+  printf 'WARN | %s\n' "$message" >>"$SUMMARY_FILE" || record_failure 'Record capacity warning' 1 "$LINENO"
+  if ! printf '%s\n' "$message" | mail -s "[WARN] bunker4 backup ${BACKUP_DATE} - destination space" "$MAIL_TO"; then
+    record_failure 'Send destination capacity warning' 1 "$LINENO"
+  fi
+}
+
+check_second_disk_capacity() {
+  local available
+  ((SECOND_DISK_CAPACITY_ALERT_SENT == 0)) || return 0
+  if available=$(filesystem_available_bytes /mnt/disco2); then
+    if ((10#$available > 21474836480)); then return 0; fi
+    SECOND_DISK_CAPACITY_ALERT_SENT=1
+    send_capacity_warning 'Second backup disk free space is at or below 20 GiB; backups may fail if it fills'
+  else
+    SECOND_DISK_CAPACITY_ALERT_SENT=1
+    send_capacity_warning 'Could not measure second backup disk free space'
+  fi
+}
+
+check_storagebox_capacity() {
+  local output filesystem total used available percent mounted extra
+  local -a lines=()
+  ((STORAGEBOX_CAPACITY_ALERT_SENT == 0)) || return 0
+  if output=$(timeout 20s ssh -o BatchMode=yes -o ConnectTimeout=10 -p 23 u378313@u378313.your-storagebox.de df -Pk /home); then
+    mapfile -t lines <<<"$output"
+    if ((${#lines[@]} == 2)); then
+      read -r filesystem total used available percent mounted extra <<<"${lines[1]}"
+      if [[ -n "$filesystem" && "$total" =~ ^[0-9]{1,15}$ && "$used" =~ ^[0-9]{1,15}$ &&
+            "$available" =~ ^[0-9]{1,15}$ && "$percent" =~ ^[0-9]+%$ && "$mounted" == /* && -z "$extra" ]]; then
+        if ((10#$available <= 10#$total && 10#$used <= 10#$total)); then
+          if ((10#$available > 20971520)); then return 0; fi
+          STORAGEBOX_CAPACITY_ALERT_SENT=1
+          send_capacity_warning 'StorageBox free space is at or below 20 GiB; backups may fail if it fills'
+          return 0
+        fi
+      fi
+    fi
+  fi
+  STORAGEBOX_CAPACITY_ALERT_SENT=1
+  send_capacity_warning 'Could not measure StorageBox free space'
 }
 
 register_validated_artifact() {
@@ -287,6 +369,7 @@ run_step "Ensure Postfix is running" systemctl start postfix
 export_lxd_container_image() {
   local container="$1" temporary image_alias original_status expected path final rc ok=1 pending_signal=0
   CONTAINER_ARTIFACT=''
+  if ! ensure_root_capacity "container export for ${container}"; then return 1; fi
   if temporary=$(mktemp -d "/root/backup/dumps/${container}/.${container}-container.partial.XXXXXXXX"); then
     PENDING_EXPORT_DIRS["$temporary"]=1
   else
@@ -328,6 +411,7 @@ export_lxd_container_image() {
     trap 'exit 143' TERM
     if ((pending_signal != 0)); then exit "$pending_signal"; fi
   fi
+  if ((ok)) && ! ensure_root_capacity "container image export for ${container}"; then ok=0; fi
   if ((ok)); then
     run_step "Export image ${image_alias}" lxc image export "$image_alias" "${temporary}/export"
     ((LAST_RC == 0)) || ok=0
@@ -382,6 +466,7 @@ upload_artifact() {
     record_failure "Invalid remote publication policy for ${label}" 1 "$LINENO"
     return 1
   fi
+  check_storagebox_capacity
   remote_file="/home/${container}/${artifact##*/}"
   remote_stage="/home/${container}/.${artifact##*/}.stage"
   remote_temporary="${remote_stage}/${artifact##*/}.partial"
@@ -405,6 +490,7 @@ upload_artifact() {
   fi
   if ssh -p 23 u378313-sub1@u378313-sub1.your-storagebox.de mv "${move_options[@]}" "$remote_temporary" "$remote_file"; then
     if ssh -p 23 u378313-sub1@u378313-sub1.your-storagebox.de rmdir "$remote_stage"; then
+      check_storagebox_capacity
       return 0
     else
       rc=$?
@@ -433,6 +519,7 @@ capture_container_files() {
   prefix="/tmp/bunker4-${container}-files-"
   if [[ "$container" == m2 ]]; then max_attempts=3; fi
   while :; do
+    if ! ensure_root_capacity "file archive for ${container}"; then return 1; fi
     if temporary=$(mktemp "/root/backup/dumps/${container}/.${container}-files.partial.XXXXXXXX"); then
       :
     else
@@ -491,6 +578,11 @@ capture_container_files() {
     rm -f -- "$temporary" || record_failure "Remove temporary file artifact for ${container}" 1 "$LINENO"
     return 1
   done
+  if ! ensure_root_capacity "pull file archive for ${container}"; then
+    lxc exec "$container" -- rm -f -- "$remote" || record_failure "Remove temporary container archive for ${container}" 1 "$LINENO"
+    rm -f -- "$temporary" || record_failure "Remove temporary file artifact for ${container}" 1 "$LINENO"
+    return 1
+  fi
   if lxc file pull "${container}${remote}" - >"$temporary"; then
     :
   else
@@ -539,6 +631,7 @@ capture_container_files() {
 capture_host_files() {
   local temporary final rc
   HOST_FILE_ARTIFACT=''
+  if ! ensure_root_capacity 'host file archive'; then return 1; fi
   if temporary=$(mktemp '/root/backup/dumps/hetzner01/.hetzner01.partial.XXXXXXXX'); then
     :
   else
@@ -643,6 +736,7 @@ dump_service_database() {
 capture_database() {
   local container="$1" database="$2" temporary final rc
   DATABASE_ARTIFACT=''
+  if ! ensure_root_capacity "database artifact ${container}/${database}"; then return 1; fi
   if temporary=$(mktemp "/root/backup/dumps/${container}/.${database}.partial.XXXXXXXX"); then
     :
   else
@@ -995,6 +1089,7 @@ sync_validated_artifacts() {
     run_step "Sync validated artifact ${relative} to second disk" rsync -rltz --no-owner --no-group --no-perms \
       --from0 "--files-from=$CURRENT_RUN_LIST" /root/backup/ /mnt/disco2/root/backup/
     if ((LAST_RC == 0)); then SYNCED_ARTIFACTS["$artifact"]=1; else sync_failed=1; fi
+    check_second_disk_capacity
     count=$((count + 1))
   done
   if ((count == 0)); then
@@ -1039,14 +1134,19 @@ fi
 
 if ((LAST_RC == 0 && SECOND_DISK_MOUNTED == 1)); then
 
+  check_second_disk_capacity
   sync_validated_artifacts || :
   record_complete_sets second
   run_step "Sync backup scripts to second disk" rsync -rltz --no-owner --no-group --no-perms /root/scripts /mnt/disco2/root/
+  check_second_disk_capacity
   run_step "Sync crontabs to second disk" rsync -rltz --no-owner --no-group --no-perms /var/spool/cron/crontabs /mnt/disco2/
+  check_second_disk_capacity
 
   run_step "Create second-disk home directory" mkdir -p /mnt/disco2/home/s
   run_step "Sync perfeccion.ar to second disk" rsync -rltz --no-owner --no-group --no-perms /home/s/perfeccion.ar /mnt/disco2/home/s
+  check_second_disk_capacity
   run_step "Sync diplomadigital to second disk" rsync -rltz --no-owner --no-group --no-perms /home/s/diplomadigital /mnt/disco2/home/s
+  check_second_disk_capacity
 
   run_step "Unmount second backup disk" umount /mnt/disco2
   ((LAST_RC == 0)) && SECOND_DISK_MOUNTED=0

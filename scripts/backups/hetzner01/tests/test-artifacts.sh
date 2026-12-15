@@ -58,8 +58,38 @@ cat >"$scratch/bin/mock" <<'EOF'
 name=${0##*/}
 printf '%s %s\n' "$name" "$*" >>"$MOCK_COMMANDS"
 case "$name" in
-  mail) printf 'attempt\n' >>"$MOCK_MAIL_CALLS"; printf '%s\n' "$2" >"$MOCK_SUBJECT"; /bin/cat >"$MOCK_BODY" ;;
+  mail)
+    printf 'attempt\n' >>"$MOCK_MAIL_CALLS"; printf '%s\n' "$2" >"$MOCK_SUBJECT"; printf '%s\n' "$2" >>"$MOCK_SUBJECTS"; /bin/cat >"$MOCK_BODY"
+    if [[ "$MOCK_CASE" == root-space-alert-fail && "$2" == *'root filesystem space'* ]]; then exit 42; fi
+    if [[ ( "$MOCK_CASE" == disk-space-mail-fail || "$MOCK_CASE" == storage-space-mail-fail ) && "$2" == *'destination space'* ]]; then exit 42; fi ;;
   stat) echo '0:600' ;;
+  df)
+    if [[ "$*" == "--output=avail -B1 $MOCK_MOUNTPOINT" ]]; then
+      case "$MOCK_CASE" in
+        disk-space-low|disk-space-mail-fail) printf 'Avail\n21474836480\n'; exit 0 ;;
+        disk-space-error) exit 42 ;;
+        disk-space-invalid) printf 'Avail\ninvalid\n'; exit 0 ;;
+        disk-space-after)
+          count=0
+          if [[ -f "$MOCK_STATE/disk-df-count" ]]; then read -r count <"$MOCK_STATE/disk-df-count"; fi
+          count=$((count + 1)); printf '%s\n' "$count" >"$MOCK_STATE/disk-df-count"
+          if ((count >= 2)); then printf 'Avail\n21474836480\n'; else printf 'Avail\n99999999999\n'; fi
+          exit 0 ;;
+        *) printf 'Avail\n99999999999\n'; exit 0 ;;
+      esac
+    fi
+    [[ "$*" == '--output=avail -B1 /' ]] || exit 90
+    if [[ "$MOCK_CASE" == root-space-during-export && -f "$MOCK_STATE/alb05.published" ]]; then
+      printf 'Avail\n21474836480\n'; exit 0
+    fi
+    if [[ "$MOCK_CASE" == root-space-after-first || "$MOCK_CASE" == root-space-alert-fail ]]; then
+      count=0
+      if [[ -f "$MOCK_STATE/root-df-count" ]]; then read -r count <"$MOCK_STATE/root-df-count"; fi
+      count=$((count + 1))
+      printf '%s\n' "$count" >"$MOCK_STATE/root-df-count"
+      if ((count >= 3)); then printf 'Avail\n21474836480\n'; exit 0; fi
+    fi
+    printf 'Avail\n99999999999\n' ;;
   findmnt)
     if [[ "$*" == *'--json'* ]]; then echo '{"filesystems":[{"target":"/","source":"/dev/root","uuid":"root-uuid","fstype":"ext4"}]}';
     elif [[ "$*" == *'-o UUID'* && -f "$MOCK_MOUNTED" ]]; then echo 1111-2222;
@@ -144,7 +174,7 @@ case "$name" in
     elif [[ "$1" == list ]]; then
       service=$2
       [[ "$MOCK_CASE" != "container-status-$service" && "$MOCK_CASE" != all-artifacts-fail ]] || exit 42
-      if [[ ( "$MOCK_CASE" == container-*"-$service" || ( "$MOCK_CASE" == apt-running && ( "$service" == alb05 || "$service" == j ) ) ) && ! -f "$MOCK_STATE/$service.stopped" ]]; then echo RUNNING; else echo STOPPED; fi
+      if [[ ( "$MOCK_CASE" == container-*"-$service" || ( "$MOCK_CASE" == apt-running && ( "$service" == alb05 || "$service" == j ) ) || ( "$MOCK_CASE" == root-space-during-export && "$service" == alb05 ) ) && ! -f "$MOCK_STATE/$service.stopped" ]]; then echo RUNNING; else echo STOPPED; fi
     elif [[ "$1" == stop ]]; then
       : >"$MOCK_STATE/$2.stopped"
       [[ "$MOCK_CASE" != "container-stop-$2" ]] || exit 42
@@ -155,6 +185,7 @@ case "$name" in
       /bin/rm -f "$MOCK_STATE/$2.stopped"
     elif [[ "$1" == publish ]]; then
       [[ "$MOCK_CASE" != "container-publish-$2" ]] || exit 42
+      if [[ "$MOCK_CASE" == root-space-during-export && "$2" == alb05 ]]; then : >"$MOCK_STATE/alb05.published"; fi
       if [[ "$MOCK_CASE" == "container-signal-$2" ]]; then kill -TERM "$PPID"; fi
     elif [[ "$1" == image && "${2:-}" == export ]]; then
       service=''
@@ -207,6 +238,22 @@ case "$name" in
     if [[ "$MOCK_CASE" == container-scp-* && "$*" == *"${MOCK_CASE#container-scp-}-container-"* ]]; then exit 42; fi
     if [[ "$MOCK_CASE" == host-scp && "$*" == *'/hetzner01/'* ]]; then exit 42; fi ;;
   ssh)
+    if [[ "$*" == *' df -Pk /home' ]]; then
+      case "$MOCK_CASE" in
+        storage-space-error) exit 42 ;;
+        storage-space-invalid) printf 'invalid\n'; exit 0 ;;
+        storage-space-impossible) printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nstorage 100 50 99999999 50%% /home\n'; exit 0 ;;
+        storage-space-low|storage-space-mail-fail) available=20971520 ;;
+        storage-space-after)
+          count=0
+          if [[ -f "$MOCK_STATE/storage-df-count" ]]; then read -r count <"$MOCK_STATE/storage-df-count"; fi
+          count=$((count + 1)); printf '%s\n' "$count" >"$MOCK_STATE/storage-df-count"
+          if ((count >= 2)); then available=20971520; else available=99999999; fi ;;
+        *) available=99999999 ;;
+      esac
+      printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nstorage 200000000 100000000 %s 50%% /home\n' "$available"
+      exit 0
+    fi
     if [[ "$*" == *'mkdir -p contabo1'* && "$MOCK_CASE" == contabo-dir-fail ]]; then exit 42; fi
     if [[ "$*" == *' mkdir /home/contabo1/'* && "$MOCK_CASE" == contabo-stage-fail ]]; then exit 42; fi
     if [[ "$*" == *' mv '* && "$*" == *'/home/contabo1/'* ]]; then
@@ -254,6 +301,10 @@ case "$name" in
     fi
     exec /usr/bin/sha256sum "$@" ;;
   mkdir) exec /bin/mkdir "$@" ;;
+  timeout)
+    [[ "${1:-}" == 20s ]] || exit 90
+    if [[ "$MOCK_CASE" == storage-space-timeout ]]; then exit 124; fi
+    shift; exec "$@" ;;
   sleep)
     [[ "$#" == 1 && "$1" == 60 ]] || exit 90
     [[ "$MOCK_CASE" != m2-retry-wait-fail ]] || exit 42
@@ -262,13 +313,13 @@ case "$name" in
 esac
 EOF
 chmod +x "$scratch/bin/mock"
-for command in mail stat findmnt jq lxc gzip scp tar mktemp ln mkdir mount umount ssh rsync flock systemctl sha256sum sleep; do
+for command in mail stat df findmnt jq lxc gzip scp tar mktemp ln mkdir mount umount ssh rsync flock systemctl sha256sum sleep timeout; do
   ln -s mock "$scratch/bin/$command"
 done
 run_mock_backup() {
   env -i HOME="$scratch/home" TMPDIR="$scratch/tmp" PATH="$scratch/bin:/usr/bin:/bin" \
     MOCK_CASE="${1:-}" MOCK_COMMANDS="$scratch/commands" MOCK_BODY="$scratch/mail-body" \
-    MOCK_SUBJECT="$scratch/mail-subject" MOCK_MAIL_CALLS="$scratch/mail-calls" MOCK_ARCHIVE="$scratch/archive.tar.gz" MOCK_TMP="$scratch/tmp" MOCK_STATE="$scratch/state" MOCK_MOUNTED="$scratch/mounted" MOCK_SYNC_FILES="$scratch/sync-files" MOCK_OUTSIDE="$scratch/outside-sentinel" MOCK_UPLOAD_HASHES="$scratch/upload-hashes" MOCK_REMOTE_EXISTING="$scratch/remote-existing" MOCK_REMOTE_PARTIAL="$scratch/remote-partial-existing" MOCK_CONTABO_REMOTE="$scratch/remote-contabo" MOCK_CONTABO_STAGE="$scratch/remote-contabo-stage" \
+    MOCK_SUBJECT="$scratch/mail-subject" MOCK_SUBJECTS="$scratch/mail-subjects" MOCK_MAIL_CALLS="$scratch/mail-calls" MOCK_ARCHIVE="$scratch/archive.tar.gz" MOCK_TMP="$scratch/tmp" MOCK_STATE="$scratch/state" MOCK_MOUNTED="$scratch/mounted" MOCK_MOUNTPOINT="$scratch/mnt/disco2" MOCK_SYNC_FILES="$scratch/sync-files" MOCK_OUTSIDE="$scratch/outside-sentinel" MOCK_UPLOAD_HASHES="$scratch/upload-hashes" MOCK_REMOTE_EXISTING="$scratch/remote-existing" MOCK_REMOTE_PARTIAL="$scratch/remote-partial-existing" MOCK_CONTABO_REMOTE="$scratch/remote-contabo" MOCK_CONTABO_STAGE="$scratch/remote-contabo-stage" \
     /bin/bash "$scratch/backup.sh" >"$scratch/output" 2>&1
 }
 rc=0
@@ -276,6 +327,33 @@ run_mock_backup "${1:-}" || rc=$?
 if [[ "${1:-}" == rerun ]]; then run_mock_backup rerun || rc=$?; fi
 
 [[ -f "$scratch/mail-subject" ]] || { echo 'No notification was attempted' >&2; exit 1; }
+if [[ "${1:-}" == root-space-after-first || "${1:-}" == root-space-alert-fail ]]; then
+  [[ "$rc" != 0 ]] || { echo 'Low root space reported success' >&2; exit 1; }
+  [[ $(wc -l <"$scratch/mail-calls") == 2 ]] || { echo 'Immediate and final notifications were not sent' >&2; exit 1; }
+  grep -Fq 'Root filesystem space' "$scratch/mail-body" || { echo 'Root space failure missing from summary' >&2; exit 1; }
+  if [[ "$1" == root-space-alert-fail ]]; then
+    grep -Fq 'Send root filesystem space alert' "$scratch/mail-body" || { echo 'Alert delivery failure missing from summary' >&2; exit 1; }
+  fi
+  grep -Eq '^lxc exec certificados -- tar ' "$scratch/commands" || { echo 'First archive was not attempted' >&2; exit 1; }
+  grep -Eq '^lxc exec certificados -- rm ' "$scratch/commands" || { echo 'Owned container partial was not cleaned' >&2; exit 1; }
+  if grep -Eq '^lxc file pull certificados/|^lxc publish ' "$scratch/commands"; then echo 'Root-writing work continued after low-space detection' >&2; exit 1; fi
+  grep -Eq '^scp .*contabo1' "$scratch/commands" || { echo 'Independent StorageBox upload was skipped' >&2; exit 1; }
+  if find "$scratch/root/backup/dumps" -name '.*.partial.*' -print | grep -q .; then echo 'Owned local partial remains' >&2; exit 1; fi
+  echo 'Mid-run root capacity check passed'
+  exit 0
+fi
+if [[ "${1:-}" == root-space-during-export ]]; then
+  [[ "$rc" != 0 ]] || { echo 'Low root space during export reported success' >&2; exit 1; }
+  [[ $(wc -l <"$scratch/mail-calls") == 2 ]] || { echo 'Immediate and final notifications were not sent' >&2; exit 1; }
+  grep -Fq 'Root filesystem space' "$scratch/mail-body" || { echo 'Root space failure missing from summary' >&2; exit 1; }
+  grep -Fxq 'lxc stop alb05' "$scratch/commands" || { echo 'Alb05 was not stopped in the simulation' >&2; exit 1; }
+  grep -Fxq 'lxc start alb05' "$scratch/commands" || { echo 'Alb05 was not restarted after low space' >&2; exit 1; }
+  grep -Eq '^lxc image rm alb05-backup-temporal-' "$scratch/commands" || { echo 'Owned image was not cleaned' >&2; exit 1; }
+  if grep -Eq '^lxc image export alb05-backup-temporal-' "$scratch/commands"; then echo 'Image export continued after low-space detection' >&2; exit 1; fi
+  if [[ -f "$scratch/state/alb05.stopped" ]]; then echo 'Alb05 remained stopped' >&2; exit 1; fi
+  echo 'Low root capacity during export check passed'
+  exit 0
+fi
 if [[ "${1:-}" == m2-retry-signal-wait ]]; then
   [[ "$rc" != 0 ]] || { echo 'Interrupted retry reported success' >&2; exit 1; }
   grep -Fq '[ERROR]' "$scratch/mail-subject" || { echo 'Interrupted retry was not reported' >&2; exit 1; }
@@ -297,6 +375,7 @@ if grep -Eq '^lxc exec .* -- apt-get (clean|autoclean|autoremove)' "$scratch/com
 fi
 expected_mails=1
 [[ "${1:-}" != rerun ]] || expected_mails=2
+case "${1:-}" in disk-space-low|disk-space-after|disk-space-error|disk-space-invalid|disk-space-mail-fail|storage-space-low|storage-space-after|storage-space-error|storage-space-invalid|storage-space-impossible|storage-space-timeout|storage-space-mail-fail) expected_mails=2 ;; esac
 [[ $(wc -l <"$scratch/mail-calls") == "$expected_mails" ]] || { echo 'Incorrect notification count' >&2; exit 1; }
 if [[ "${1:-}" == container-signal-* ]]; then
   service=${1#container-signal-}
@@ -372,6 +451,23 @@ if grep -F 'scp ' "$scratch/commands" | grep -Fq "hetzner01-$(date +%F).tar.gz";
 fi
 
 case "${1:-}" in
+  disk-space-low|disk-space-after|disk-space-error|disk-space-invalid|disk-space-mail-fail|storage-space-low|storage-space-after|storage-space-error|storage-space-invalid|storage-space-impossible|storage-space-timeout|storage-space-mail-fail)
+    if [[ "$1" == *-mail-fail ]]; then
+      [[ "$rc" != 0 ]] || { echo 'Capacity alert delivery failure reported success' >&2; exit 1; }
+      grep -Fq 'Send destination capacity warning' "$scratch/mail-body" || { echo 'Capacity alert delivery failure missing from summary' >&2; exit 1; }
+    else
+      [[ "$rc" == 0 ]] || { echo 'Non-root capacity warning stopped independent work' >&2; exit 1; }
+    fi
+    grep -Fq '[WARN]' "$scratch/mail-subjects" || { echo 'Immediate capacity warning email missing' >&2; exit 1; }
+    case "$1" in
+      disk-space-low|disk-space-after|disk-space-mail-fail) grep -Fq 'Second backup disk free space is at or below 20 GiB' "$scratch/mail-body" || { echo 'Second-disk warning missing' >&2; exit 1; } ;;
+      disk-space-error|disk-space-invalid) grep -Fq 'Could not measure second backup disk free space' "$scratch/mail-body" || { echo 'Second-disk measurement warning missing' >&2; exit 1; } ;;
+      storage-space-low|storage-space-after|storage-space-mail-fail) grep -Fq 'StorageBox free space is at or below 20 GiB' "$scratch/mail-body" || { echo 'StorageBox warning missing' >&2; exit 1; } ;;
+      storage-space-error|storage-space-invalid|storage-space-impossible|storage-space-timeout) grep -Fq 'Could not measure StorageBox free space' "$scratch/mail-body" || { echo 'StorageBox measurement warning missing' >&2; exit 1; } ;;
+    esac
+    [[ $(wc -l <"$scratch/sync-files") == 18 ]] || { echo 'Capacity warning skipped second-disk artifacts' >&2; exit 1; }
+    grep -Eq '^scp .*contabo1' "$scratch/commands" || { echo 'Capacity warning skipped StorageBox upload' >&2; exit 1; }
+    ;;
   m2-retry-once|m2-retry-twice|m2-retry-exhausted|m2-retry-cleanup-fail|m2-retry-wait-fail)
     case "$1" in
       m2-retry-once) expected_attempts=2; expected_waits=1 ;;
