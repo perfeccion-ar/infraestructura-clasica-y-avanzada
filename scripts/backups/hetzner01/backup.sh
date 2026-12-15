@@ -2,6 +2,7 @@
 set -E -o pipefail
 set +x
 umask 077
+unset ALB05_DB_PASSWORD SITE_EIM_DB_PASSWORD
 
 printf -v BACKUP_DATE '%(%Y-%m-%d)T' -1
 readonly BACKUP_DATE
@@ -23,21 +24,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 load_backup_environment() {
-  load_backup_settings "$1" || return 1
-  if [[ -z "${ALB05_DB_PASSWORD:-}" ]]; then
-    printf 'ERROR: required backup database passwords are missing\n' >&2
-    return 1
-  fi
-}
-
-dump_password_database() {
-  local container="$1" password="$2" database="$3"
-
-  printf '%s\0' "$password" | /snap/bin/lxc exec "$container" -- /bin/bash -c '
-    IFS= read -r -d "" MYSQL_PWD || exit 1
-    export MYSQL_PWD
-    exec mysqldump -u root "$1"
-  ' -- "$database"
+  load_backup_settings "$1"
 }
 
 EARLY_FAILURE='Backup settings helper is missing or invalid'
@@ -618,7 +605,7 @@ fi
 dump_service_database() {
   local container="$1" database="$2"
   case "$container" in
-    alb05) dump_password_database "$container" "$ALB05_DB_PASSWORD" "$database" ;;
+    alb05) /snap/bin/lxc exec "$container" --env MYSQL_PWD= -- mysqldump --protocol=SOCKET --user=b4_alb05_backup --skip-password --no-tablespaces "$database" ;;
     *) /snap/bin/lxc exec "$container" -- mysqldump "$database" ;;
   esac
 }

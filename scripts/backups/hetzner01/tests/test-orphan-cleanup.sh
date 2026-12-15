@@ -106,6 +106,7 @@ fi
 cat >"$scratch/bin/mock" <<'EOF'
 #!/usr/bin/env bash
 name=${0##*/}
+if [[ -v ALB05_DB_PASSWORD || -v SITE_EIM_DB_PASSWORD ]]; then : >"$MOCK_SECRET_EXPORT"; fi
 printf '%s %s\n' "$name" "$*" >>"$MOCK_LOG"
 case "$name" in
   flock) if [[ "$MOCK_CASE" == real-busy ]]; then exec /usr/bin/flock "$@"; fi; [[ "$MOCK_CASE" != busy ]] ;;
@@ -166,11 +167,13 @@ chmod +x "$scratch/bin/mock"
 for command in flock stat findmnt mount umount rm lxc; do ln -s mock "$scratch/bin/$command"; done
 set +e
 env -i HOME="$scratch" TMPDIR="$scratch/tmp" PATH="$scratch/bin:/usr/bin:/bin" MOCK_CASE="${1:-}" \
+  ALB05_DB_PASSWORD='synthetic-inherited-secret' SITE_EIM_DB_PASSWORD='synthetic-inherited-secret' MOCK_SECRET_EXPORT="$scratch/secret-export" \
   MOCK_LOG="$scratch/commands" MOCK_STATE="$scratch/state" MOCK_IMAGES="$scratch/images.json" \
   MOCK_CHANGED="$scratch/changed.json" MOCK_REASSIGNED="$scratch/reassigned.json" MOCK_OWNED="$owned" MOCK_MOUNTPOINT="$scratch/mnt/disco2" \
   /bin/bash "$scratch/limpiar.sh" >"$scratch/output" 2>&1
 rc=$?
 set -e
+if [[ -e "$scratch/secret-export" ]]; then echo 'Cleanup child inherited a legacy database credential' >&2; exit 1; fi
 
 if [[ "${1:-}" == disk-valid || "${1:-}" == disk-unrelated-nouuid || "${1:-}" == disk-conflict ]]; then
   if [[ "$rc" != 0 ]]; then

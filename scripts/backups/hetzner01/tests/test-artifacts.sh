@@ -39,6 +39,9 @@ ALB05_DB_PASSWORD='synthetic'
 BACKUP_DISK_UUID='1111-2222'
 BACKUP_DISK_FSTYPE='ext4'
 EOF
+if [[ "${1:-}" == socket-alb05 ]]; then
+  printf "BACKUP_DISK_UUID='1111-2222'\nBACKUP_DISK_FSTYPE='ext4'\n" >"$scratch/.env"
+fi
 printf 'known-good\n' >"$scratch/root/backup/dumps/alb05/camerica-$(date +%F).sql.gz"
 printf 'known-good\n' >"$scratch/root/backup/dumps/alb05/cursos-$(date +%F).sql.gz"
 printf 'known-good\n' >"$scratch/root/backup/dumps/hetzner01/hetzner01-$(date +%F).tar.gz"
@@ -102,6 +105,10 @@ case "$name" in
       /bin/cat "$MOCK_ARCHIVE"
     elif [[ "$1" == exec && "${4:-}" == rm ]]; then
       [[ "$MOCK_CASE" != "file-clean-$2" ]] || exit 42
+    elif [[ "$1" == exec && "$2" == alb05 && "${3:-}" == --env && "${4:-}" == MYSQL_PWD= && "${5:-}" == -- && "${6:-}" == mysqldump ]]; then
+      db=${!#}
+      [[ "$MOCK_CASE" != "dump-$db" && "$MOCK_CASE" != all-artifacts-fail && !( "$MOCK_CASE" == set-db-fail && "$db" == camerica ) ]] || exit 42
+      printf 'database:%s\n' "$db"
     elif [[ "$1" == exec && ( "${4:-}" == /bin/bash || "${4:-}" == mysqldump ) ]]; then
       db=${!#}
       [[ "$MOCK_CASE" != "dump-$db" && "$MOCK_CASE" != all-artifacts-fail && !( "$MOCK_CASE" == set-db-fail && "$db" == camerica ) ]] || exit 42
@@ -238,6 +245,10 @@ run_mock_backup "${1:-}" || rc=$?
 if [[ "${1:-}" == rerun ]]; then run_mock_backup rerun || rc=$?; fi
 
 [[ -f "$scratch/mail-subject" ]] || { echo 'No notification was attempted' >&2; exit 1; }
+if [[ "${1:-}" == socket-alb05 && "$rc" != 0 ]]; then
+  echo 'Alb05 socket backup failed without a password' >&2
+  exit 1
+fi
 if grep -Eq '^ssh .* rm /home/' "$scratch/commands"; then
   echo 'Automatic StorageBox deletion was attempted' >&2; exit 1
 fi
@@ -321,6 +332,15 @@ if grep -F 'scp ' "$scratch/commands" | grep -Fq "hetzner01-$(date +%F).tar.gz";
 fi
 
 case "${1:-}" in
+  socket-alb05)
+    for db in camerica cursos; do
+      grep -Fxq "lxc exec alb05 --env MYSQL_PWD= -- mysqldump --protocol=SOCKET --user=b4_alb05_backup --skip-password --no-tablespaces $db" "$scratch/commands" || {
+        echo 'Alb05 socket dump invocation was not used' >&2; exit 1
+      }
+      grep -Eq "^scp .*$db.*\\.partial" "$scratch/commands" || { echo 'Alb05 database upload was skipped' >&2; exit 1; }
+    done
+    grep -Fq '[OK]' "$scratch/mail-subject" || { echo 'Socket backup notification was not successful' >&2; exit 1; }
+    ;;
   retired-site)
     [[ "$rc" == 0 ]] || { echo 'Retired-service check did not complete successfully' >&2; exit 1; }
     if grep -Eq 'site-eim|wordpress-eim' "$scratch/commands"; then

@@ -22,12 +22,14 @@ printf 'synthetic archive content\n' >"$scratch/archive-content"
 cat >"$scratch/bin/mock" <<'EOF'
 #!/usr/bin/env bash
 name=${0##*/}
+if [[ -v ALB05_DB_PASSWORD || -v SITE_EIM_DB_PASSWORD ]]; then : >"$MOCK_SECRET_EXPORT"; fi
 printf '%s\n' "$name" >>"$MOCK_COMMAND_NAMES"
 if [[ "$name" == findmnt || "$name" == mount || "$name" == umount || "$name" == rsync ]]; then
   printf '%s %s\n' "$name" "$*" >>"$MOCK_DISK_LOG"
 fi
 case "$name" in
   mail)
+    if [[ -v ALB05_DB_PASSWORD || -v SITE_EIM_DB_PASSWORD ]]; then : >"$MOCK_SECRET_EXPORT"; fi
     printf '%s\n' "$2" >>"$MOCK_MAIL_CALLS"
     printf '%s\n' "$3" >>"$MOCK_MAIL_RECIPIENTS"
     /bin/cat >"$MOCK_MAIL_BODY"
@@ -110,6 +112,9 @@ EOF
   if [[ "${1:-}" == config-fail ]]; then
     printf 'return 77\n' >>"$scratch/.env"
   fi
+  if [[ "${1:-}" == failed-legacy-secret ]]; then
+    printf "export ALB05_DB_PASSWORD='synthetic-failed-secret'\nexport SITE_EIM_DB_PASSWORD='synthetic-failed-secret'\nreturn 77\n" >>"$scratch/.env"
+  fi
   if [[ "${1:-}" == missing-alb ]]; then
     printf "ALB05_DB_PASSWORD=''\n" >>"$scratch/.env"
   fi
@@ -134,13 +139,15 @@ if [[ "${1:-}" == log-init ]]; then
     "$scratch/backup.sh" >"$scratch/rewritten.sh"
   mv "$scratch/rewritten.sh" "$scratch/backup.sh"
 fi
+if [[ "${1:-}" == helper-missing ]]; then /bin/rm -f -- "$scratch/backup-settings.sh"; fi
 : >"$scratch/disk-log"
 set +e
 env -i HOME="$scratch/home" TMPDIR="$scratch/tmp" PATH="$scratch/bin:/usr/bin:/bin" \
+  ALB05_DB_PASSWORD='synthetic-inherited-secret' SITE_EIM_DB_PASSWORD='synthetic-inherited-secret' \
   MOCK_MAIL_CALLS="$scratch/mail-calls" MOCK_MAIL_BODY="$scratch/mail-body" \
   MOCK_MAIL_RECIPIENTS="$scratch/mail-recipients" \
   MOCK_ARCHIVE="$scratch/archive.tar.gz" MOCK_TMP="$scratch/tmp" \
-  MOCK_CASE="${1:-}" MOCK_DISK_LOG="$scratch/disk-log" MOCK_COMMAND_NAMES="$scratch/command-names" MOCK_MOUNTED="$scratch/mounted" MOCK_MOUNTPOINT="$scratch/mnt/disco2" \
+  MOCK_CASE="${1:-}" MOCK_DISK_LOG="$scratch/disk-log" MOCK_COMMAND_NAMES="$scratch/command-names" MOCK_SECRET_EXPORT="$scratch/secret-export" MOCK_MOUNTED="$scratch/mounted" MOCK_MOUNTPOINT="$scratch/mnt/disco2" \
   MOCK_MAIL_FAIL="$([[ "${1:-}" == mail-fail ]] && echo 1 || echo 0)" \
   MOCK_LOCK_FAIL="$([[ "${1:-}" == lock ]] && echo 1 || echo 0)" \
   /bin/bash "$scratch/backup.sh" >"$scratch/output" 2>&1
@@ -151,15 +158,12 @@ set -e
 [[ $(wc -l <"$scratch/mail-calls") == 1 ]] || { echo 'Expected exactly one notification' >&2; exit 1; }
 grep -Fxq 'sergio@eim.esc.edu.ar' "$scratch/mail-recipients" || { echo 'Incorrect notification recipient' >&2; exit 1; }
 case "${1:-}" in
-  missing|missing-alb|old-only|signal|config-fail)
+  missing|helper-missing|old-only|signal|config-fail|failed-legacy-secret)
     expected=78
     [[ "$1" != signal ]] || expected=143
     [[ "$rc" == "$expected" ]] || { echo 'Unexpected initialization exit code' >&2; exit 1; }
     grep -Fq '[ERROR]' "$scratch/mail-calls" || { echo 'Missing error subject' >&2; exit 1; }
     grep -Fqi 'initialization' "$scratch/mail-body" || { echo 'Missing initialization failure in email' >&2; exit 1; }
-    if [[ "$1" == missing-alb ]] && grep -Eq '^(lxc|ssh|mount|rsync)$' "$scratch/command-names"; then
-      echo 'Backup continued after missing alb05 password' >&2; exit 1
-    fi
     ;;
   log-init)
     [[ "$rc" == 70 ]] || { echo 'Unexpected log initialization exit code' >&2; exit 1; }
@@ -188,7 +192,7 @@ case "${1:-}" in
       if grep -q '^umount ' "$scratch/disk-log"; then echo 'Unowned mount was released' >&2; exit 1; fi
     fi
     ;;
-  success|conflict|disk-unrelated-nouuid)
+  success|missing-alb|conflict|disk-unrelated-nouuid)
     [[ "$rc" == 0 ]] || { echo 'Successful mock run failed' >&2; exit 1; }
     grep -Fq '[OK]' "$scratch/mail-calls" || { echo 'Missing success subject' >&2; exit 1; }
     grep -Fq 'synthetic-sensitive-log-marker' "$scratch/output" || { echo 'Log marker was not exercised' >&2; exit 1; }
@@ -202,10 +206,16 @@ case "${1:-}" in
     grep -Fq 'mount UUID=1111-2222 ' "$scratch/disk-log" || { echo 'Disk was not mounted by configured UUID' >&2; exit 1; }
     grep -q '^rsync ' "$scratch/disk-log" || { echo 'Validated disk was not synchronized' >&2; exit 1; }
     grep -q '^umount ' "$scratch/disk-log" || { echo 'Validated disk was not released' >&2; exit 1; }
+    if [[ "$1" == missing-alb ]] && ! grep -Fxq 'lxc' "$scratch/command-names"; then
+      echo 'Passwordless backup did not start' >&2; exit 1
+    fi
     ;;
   *) echo 'Unknown test case' >&2; exit 2 ;;
 esac
 if grep -Fq 'synthetic-secret-must-not-be-logged' "$scratch/output" "$scratch/mail-body"; then
   echo 'Configuration output leaked to logs or email' >&2; exit 1
+fi
+if [[ -e "$scratch/secret-export" ]]; then
+  echo 'Notification inherited a legacy database credential' >&2; exit 1
 fi
 echo 'Cron notification check passed'

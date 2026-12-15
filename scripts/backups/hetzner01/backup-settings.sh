@@ -4,6 +4,7 @@
 load_backup_settings() {
   local env_file="$1" metadata mode
 
+  unset ALB05_DB_PASSWORD SITE_EIM_DB_PASSWORD
   if [[ -L "$env_file" || ! -f "$env_file" ]]; then
     printf 'ERROR: backup .env file is missing or is a symlink\n' >&2
     return 1
@@ -19,8 +20,9 @@ load_backup_settings() {
     return 1
   fi
 
-  unset ALB05_DB_PASSWORD SITE_EIM_DB_PASSWORD BACKUP_DISK_UUID BACKUP_DISK_FSTYPE
+  unset BACKUP_DISK_UUID BACKUP_DISK_FSTYPE
   if ! source "$env_file" >/dev/null 2>&1; then
+    unset ALB05_DB_PASSWORD SITE_EIM_DB_PASSWORD
     printf 'ERROR: could not load backup .env file\n' >&2
     return 1
   fi

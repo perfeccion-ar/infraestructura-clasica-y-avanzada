@@ -1,6 +1,7 @@
 #!/bin/bash
 set -o pipefail
 umask 077
+unset ALB05_DB_PASSWORD SITE_EIM_DB_PASSWORD
 
 exec 8>/run/lock/bunker4-backup.lock || exit 1
 if ! flock -n 8; then
