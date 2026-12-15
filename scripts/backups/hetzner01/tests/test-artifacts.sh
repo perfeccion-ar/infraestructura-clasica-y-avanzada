@@ -96,14 +96,41 @@ case "$name" in
   lxc)
     if [[ "$1" == exec && "${4:-}" == mktemp ]]; then
       [[ "$MOCK_CASE" != "file-mktemp-$2" && "$MOCK_CASE" != all-artifacts-fail ]] || exit 42
+      if [[ "$2" == m2 && "$MOCK_CASE" == m2-retry-* ]]; then
+        count=0
+        if [[ -f "$MOCK_STATE/m2-mktemp-count" ]]; then read -r count <"$MOCK_STATE/m2-mktemp-count"; fi
+        count=$((count + 1))
+        printf '%s\n' "$count" >"$MOCK_STATE/m2-mktemp-count"
+        printf -v suffix 'AB12%04d' "$count"
+        : >"$MOCK_STATE/m2-remote-$suffix"
+        printf '%s/bunker4-m2-files-%s\n' "$MOCK_TMP" "$suffix"
+        exit 0
+      fi
       printf '%s/bunker4-%s-files-AB12CD34\n' "$MOCK_TMP" "$2"
     elif [[ "$1" == exec && "${4:-}" == tar ]]; then
+      if [[ "$2" == m2 && "$MOCK_CASE" == m2-retry-* ]]; then
+        count=0
+        if [[ -f "$MOCK_STATE/m2-tar-count" ]]; then read -r count <"$MOCK_STATE/m2-tar-count"; fi
+        count=$((count + 1))
+        printf '%s\n' "$count" >"$MOCK_STATE/m2-tar-count"
+        case "$MOCK_CASE" in
+          m2-retry-once) ((count > 1)) || exit 1 ;;
+          m2-retry-twice) ((count > 2)) || exit 1 ;;
+          m2-retry-exhausted|m2-retry-cleanup-fail|m2-retry-wait-fail|m2-retry-signal-wait) exit 1 ;;
+        esac
+      fi
       [[ "$MOCK_CASE" != "file-tar-$2" ]] || exit 42
     elif [[ "$1" == file && "${2:-}" == pull ]]; then
       service=${3%%/*}
       [[ "$MOCK_CASE" != "file-pull-$service" ]] || exit 42
       /bin/cat "$MOCK_ARCHIVE"
     elif [[ "$1" == exec && "${4:-}" == rm ]]; then
+      if [[ "$2" == m2 && "$MOCK_CASE" == m2-retry-* ]]; then
+        [[ "$MOCK_CASE" != m2-retry-cleanup-fail ]] || exit 42
+        suffix=${!#}; suffix=${suffix##*-}
+        [[ -f "$MOCK_STATE/m2-remote-$suffix" ]] || exit 91
+        /bin/rm -f -- "$MOCK_STATE/m2-remote-$suffix"
+      fi
       [[ "$MOCK_CASE" != "file-clean-$2" ]] || exit 42
     elif [[ "$1" == exec && "$2" == alb05 && "${3:-}" == --env && "${4:-}" == MYSQL_PWD= && "${5:-}" == -- && "${6:-}" == mysqldump ]]; then
       db=${!#}
@@ -227,11 +254,15 @@ case "$name" in
     fi
     exec /usr/bin/sha256sum "$@" ;;
   mkdir) exec /bin/mkdir "$@" ;;
+  sleep)
+    [[ "$#" == 1 && "$1" == 60 ]] || exit 90
+    [[ "$MOCK_CASE" != m2-retry-wait-fail ]] || exit 42
+    if [[ "$MOCK_CASE" == m2-retry-signal-wait ]]; then kill -TERM "$PPID"; exit 143; fi ;;
   *) : ;;
 esac
 EOF
 chmod +x "$scratch/bin/mock"
-for command in mail stat findmnt jq lxc gzip scp tar mktemp ln mkdir mount umount ssh rsync flock systemctl sha256sum; do
+for command in mail stat findmnt jq lxc gzip scp tar mktemp ln mkdir mount umount ssh rsync flock systemctl sha256sum sleep; do
   ln -s mock "$scratch/bin/$command"
 done
 run_mock_backup() {
@@ -245,6 +276,15 @@ run_mock_backup "${1:-}" || rc=$?
 if [[ "${1:-}" == rerun ]]; then run_mock_backup rerun || rc=$?; fi
 
 [[ -f "$scratch/mail-subject" ]] || { echo 'No notification was attempted' >&2; exit 1; }
+if [[ "${1:-}" == m2-retry-signal-wait ]]; then
+  [[ "$rc" != 0 ]] || { echo 'Interrupted retry reported success' >&2; exit 1; }
+  grep -Fq '[ERROR]' "$scratch/mail-subject" || { echo 'Interrupted retry was not reported' >&2; exit 1; }
+  [[ $(grep -c '^lxc exec m2 -- tar ' "$scratch/commands") == 1 ]] || { echo 'Interrupted retry continued' >&2; exit 1; }
+  if find "$scratch/root/backup/dumps/m2" -maxdepth 1 -name '.m2-files.partial.*' -print | grep -q .; then echo 'Local partial remained during retry wait' >&2; exit 1; fi
+  if find "$scratch/state" -maxdepth 1 -name 'm2-remote-*' -print | grep -q .; then echo 'Remote partial remained during retry wait' >&2; exit 1; fi
+  echo 'Interrupted m2 retry check passed'
+  exit 0
+fi
 if [[ "${1:-}" == socket-alb05 && "$rc" != 0 ]]; then
   echo 'Alb05 socket backup failed without a password' >&2
   exit 1
@@ -332,6 +372,55 @@ if grep -F 'scp ' "$scratch/commands" | grep -Fq "hetzner01-$(date +%F).tar.gz";
 fi
 
 case "${1:-}" in
+  m2-retry-once|m2-retry-twice|m2-retry-exhausted|m2-retry-cleanup-fail|m2-retry-wait-fail)
+    case "$1" in
+      m2-retry-once) expected_attempts=2; expected_waits=1 ;;
+      m2-retry-twice|m2-retry-exhausted) expected_attempts=3; expected_waits=2 ;;
+      m2-retry-wait-fail) expected_attempts=1; expected_waits=1 ;;
+      m2-retry-cleanup-fail) expected_attempts=1; expected_waits=0 ;;
+    esac
+    [[ $(grep -c '^lxc exec m2 -- tar ' "$scratch/commands") == "$expected_attempts" ]] || { echo 'Incorrect m2 archive attempt count' >&2; exit 1; }
+    waits=$(grep -c '^sleep 60$' "$scratch/commands" || :)
+    [[ "$waits" == "$expected_waits" ]] || { echo 'Incorrect retry delay count' >&2; exit 1; }
+    unique_paths=$(awk '$1 == "lxc" && $2 == "exec" && $3 == "m2" && $5 == "tar" { print $7 }' "$scratch/commands" | sort -u | wc -l)
+    [[ "$unique_paths" == "$expected_attempts" ]] || { echo 'A retry reused a temporary archive path' >&2; exit 1; }
+    sequence=$(awk '
+      $1 == "lxc" && $2 == "exec" && $3 == "m2" && $5 == "mktemp" { print "mktemp" }
+      $1 == "lxc" && $2 == "exec" && $3 == "m2" && $5 == "tar" { print "tar" }
+      $1 == "lxc" && $2 == "exec" && $3 == "m2" && $5 == "rm" { print "rm" }
+      $1 == "sleep" && $2 == "60" { print "wait" }
+    ' "$scratch/commands")
+    case "$1" in
+      m2-retry-once) expected_sequence=$'mktemp\ntar\nrm\nwait\nmktemp\ntar\nrm' ;;
+      m2-retry-twice|m2-retry-exhausted) expected_sequence=$'mktemp\ntar\nrm\nwait\nmktemp\ntar\nrm\nwait\nmktemp\ntar\nrm' ;;
+      m2-retry-cleanup-fail) expected_sequence=$'mktemp\ntar\nrm' ;;
+      m2-retry-wait-fail) expected_sequence=$'mktemp\ntar\nrm\nwait' ;;
+    esac
+    [[ "$sequence" == "$expected_sequence" ]] || { echo 'Incorrect retry operation order' >&2; exit 1; }
+    if [[ "$1" != m2-retry-cleanup-fail ]]; then grep -Fq 'Retry file archive m2' "$scratch/mail-body" || { echo 'Retry was not reported' >&2; exit 1; }; fi
+    grep -Eq '^scp .*moodle2_recuperada_contabo3.*\.partial' "$scratch/commands" || { echo 'M2 database upload was skipped' >&2; exit 1; }
+    grep -Eq '^scp .*m2-container-.*\.partial' "$scratch/commands" || { echo 'M2 container upload was skipped' >&2; exit 1; }
+    if [[ "$1" == m2-retry-once || "$1" == m2-retry-twice ]]; then
+      [[ "$rc" == 0 ]] || { echo 'Successful retry reported failure' >&2; exit 1; }
+      grep -Fq '[OK]' "$scratch/mail-subject" || { echo 'Successful retry email is not OK' >&2; exit 1; }
+      grep -Eq '^scp .*m2-files-.*\.partial' "$scratch/commands" || { echo 'Successful retry was not uploaded' >&2; exit 1; }
+      mapfile -d '' -t m2_files < <(find "$scratch/root/backup/dumps/m2" -maxdepth 1 -type f -name 'm2-files-????-??-??_*.tgz' -print0)
+      [[ ${#m2_files[@]} == 1 ]] || { echo 'Successful retry did not publish exactly one new artifact' >&2; exit 1; }
+      cmp -s "$scratch/archive.tar.gz" "${m2_files[0]}" || { echo 'Successful retry artifact changed' >&2; exit 1; }
+      cmp -s "${m2_files[0]}" "$scratch/mnt/disco2/root/backup/dumps/m2/${m2_files[0]##*/}" || { echo 'Successful retry was not synchronized' >&2; exit 1; }
+    else
+      [[ "$rc" != 0 ]] || { echo 'Failed retry reported success' >&2; exit 1; }
+      grep -Fq '[ERROR]' "$scratch/mail-subject" || { echo 'Failed retry was not reported' >&2; exit 1; }
+      if grep -Eq '^lxc file pull m2/' "$scratch/commands" || grep -Eq '^scp .*m2-files-.*\.partial' "$scratch/commands"; then echo 'Failed m2 archive was pulled or uploaded' >&2; exit 1; fi
+      case "$1" in
+        m2-retry-exhausted) grep -Eq '^FAIL \| rc=1 \| .*Create file archive for m2' "$scratch/mail-body" || { echo 'Exhausted retry failure missing' >&2; exit 1; } ;;
+        m2-retry-cleanup-fail) grep -Eq '^FAIL \| rc=42 \| .*Remove temporary container archive for m2' "$scratch/mail-body" || { echo 'Retry cleanup failure missing' >&2; exit 1; } ;;
+        m2-retry-wait-fail) grep -Eq '^FAIL \| rc=42 \| .*Wait before retrying file archive for m2' "$scratch/mail-body" || { echo 'Retry delay failure missing' >&2; exit 1; } ;;
+      esac
+    fi
+    if [[ "$1" != m2-retry-cleanup-fail ]] && find "$scratch/state" -maxdepth 1 -name 'm2-remote-*' -print | grep -q .; then echo 'Owned remote partial remains' >&2; exit 1; fi
+    if find "$scratch/root/backup/dumps/m2" -maxdepth 1 -name '.m2-files.partial.*' -print | grep -q .; then echo 'Local partial remains' >&2; exit 1; fi
+    ;;
   socket-alb05)
     for db in camerica cursos; do
       grep -Fxq "lxc exec alb05 --env MYSQL_PWD= -- mysqldump --protocol=SOCKET --user=b4_alb05_backup --skip-password --no-tablespaces $db" "$scratch/commands" || {
@@ -475,6 +564,7 @@ case "${1:-}" in
   dump-joomlaeimbase|dump-wordpresshostelbase|dump-moodle2_recuperada_contabo3|validate-*|scp-*|mv-*)
     db=${1#*-}
     case "$db" in
+      cursos) service=alb05 ;;
       joomlaeimbase) service=j ;;
       wordpresshostelbase) service=h ;;
       moodle2_recuperada_contabo3) service=m2 ;;
@@ -514,6 +604,10 @@ case "${1:-}" in
     fi
     if [[ "$1" == file-tar-* ]] && grep -Fq "lxc file pull $service/" "$scratch/commands"; then
       echo 'Failed archive was pulled' >&2; exit 1
+    fi
+    if [[ "$1" == file-tar-* && "$service" != m2 ]]; then
+      [[ $(grep -c "^lxc exec $service -- tar " "$scratch/commands") == 1 ]] || { echo 'A non-m2 archive was retried' >&2; exit 1; }
+      if grep -q '^sleep ' "$scratch/commands"; then echo 'Unexpected wait for a non-m2 failure' >&2; exit 1; fi
     fi
     if [[ "$1" == file-tar-* || "$1" == file-pull-* ]]; then
       grep -Fq "lxc exec $service -- rm " "$scratch/commands" || { echo 'Container partial cleanup was not attempted' >&2; exit 1; }

@@ -427,40 +427,70 @@ upload_artifact() {
 }
 
 capture_container_files() {
-  local container="$1" extension="$2" temporary remote prefix suffix final rc
+  local container="$1" extension="$2" temporary remote prefix suffix final rc cleanup_rc attempt=1 max_attempts=1
   shift 2
   FILE_ARTIFACT=''
-  if temporary=$(mktemp "/root/backup/dumps/${container}/.${container}-files.partial.XXXXXXXX"); then
-    :
-  else
-    rc=$?
-    record_failure "Create temporary file artifact for ${container}" "$rc" "$LINENO"
-    return 1
-  fi
   prefix="/tmp/bunker4-${container}-files-"
-  if remote=$(/snap/bin/lxc exec "$container" -- mktemp "${prefix}XXXXXXXX"); then
-    :
-  else
-    rc=$?
-    record_failure "Create temporary container archive for ${container}" "$rc" "$LINENO"
-    rm -f -- "$temporary" || record_failure "Remove temporary file artifact for ${container}" 1 "$LINENO"
-    return 1
-  fi
-  suffix=${remote#"$prefix"}
-  if [[ "$remote" != "$prefix"* || ! "$suffix" =~ ^[[:alnum:]]{8}$ ]]; then
-    record_failure "Reject unexpected temporary archive path for ${container}" 1 "$LINENO"
-    rm -f -- "$temporary" || record_failure "Remove temporary file artifact for ${container}" 1 "$LINENO"
-    return 1
-  fi
-  if /snap/bin/lxc exec "$container" -- tar -czf "$remote" "$@"; then
-    :
-  else
-    rc=$?
+  if [[ "$container" == m2 ]]; then max_attempts=3; fi
+  while :; do
+    if temporary=$(mktemp "/root/backup/dumps/${container}/.${container}-files.partial.XXXXXXXX"); then
+      :
+    else
+      rc=$?
+      record_failure "Create temporary file artifact for ${container}" "$rc" "$LINENO"
+      return 1
+    fi
+    if remote=$(/snap/bin/lxc exec "$container" -- mktemp "${prefix}XXXXXXXX"); then
+      :
+    else
+      rc=$?
+      record_failure "Create temporary container archive for ${container}" "$rc" "$LINENO"
+      rm -f -- "$temporary" || record_failure "Remove temporary file artifact for ${container}" 1 "$LINENO"
+      return 1
+    fi
+    suffix=${remote#"$prefix"}
+    if [[ "$remote" != "$prefix"* || ! "$suffix" =~ ^[[:alnum:]]{8}$ ]]; then
+      record_failure "Reject unexpected temporary archive path for ${container}" 1 "$LINENO"
+      rm -f -- "$temporary" || record_failure "Remove temporary file artifact for ${container}" 1 "$LINENO"
+      return 1
+    fi
+    if /snap/bin/lxc exec "$container" -- tar -czf "$remote" "$@"; then
+      break
+    else
+      rc=$?
+    fi
+    if ((attempt < max_attempts)); then
+      if lxc exec "$container" -- rm -f -- "$remote"; then
+        :
+      else
+        cleanup_rc=$?
+        record_failure "Create file archive for ${container}" "$rc" "$LINENO"
+        record_failure "Remove temporary container archive for ${container}" "$cleanup_rc" "$LINENO"
+        rm -f -- "$temporary" || record_failure "Remove temporary file artifact for ${container}" 1 "$LINENO"
+        return 1
+      fi
+      if ! rm -f -- "$temporary"; then
+        record_failure "Create file archive for ${container}" "$rc" "$LINENO"
+        record_failure "Remove temporary file artifact for ${container}" 1 "$LINENO"
+        return 1
+      fi
+      printf 'WARN | Retry file archive %s after attempt %s (rc=%s); wait 60 seconds\n' "$container" "$attempt" "$rc" >>"$SUMMARY_FILE" ||
+        record_failure "Record file archive retry for ${container}" 1 "$LINENO"
+      if sleep 60; then
+        :
+      else
+        rc=$?
+        record_failure "Wait before retrying file archive for ${container}" "$rc" "$LINENO"
+        return 1
+      fi
+      attempt=$((attempt + 1))
+      continue
+    fi
     record_failure "Create file archive for ${container}" "$rc" "$LINENO"
     lxc exec "$container" -- rm -f -- "$remote" || record_failure "Remove temporary container archive for ${container}" 1 "$LINENO"
     rm -f -- "$temporary" || record_failure "Remove temporary file artifact for ${container}" 1 "$LINENO"
     return 1
-  fi
+  done
   if lxc file pull "${container}${remote}" - >"$temporary"; then
     :
   else

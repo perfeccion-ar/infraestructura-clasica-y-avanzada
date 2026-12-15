@@ -60,6 +60,7 @@ No ejecutar ninguno de los dos scripts desde este repositorio. Implementar y pro
 ## P1 — corrección de la orquestación de copias de seguridad
 
 - [ ] Sustituir el comportamiento global de «registrar y continuar» por pasos explícitos que tengan en cuenta las dependencias. Los servicios independientes pueden continuar, pero las operaciones dependientes de extracción, subida y sincronización deben detenerse si falla su productor.
+  Para el archivo de `m2`, la versión local realiza hasta dos reintentos de creación, con un minuto entre intentos. Si ninguno tiene éxito, informa el fallo y no sube el archivo parcial; el resto de los artefactos independientes continúa.
 - [ ] Mantener las garantías de recuperación de contenedores: cada contenedor detenido por el script debe reiniciarse tanto si hay éxito, fallo, señal o salida inesperada.
 - [ ] Usar alias temporales de imagen y rutas de artefactos únicos para que los datos obsoletos de una ejecución fallida no interfieran con la siguiente.
 - [ ] Evitar que las ejecuciones repetidas el mismo día sobrescriban artefactos. Usar `RUN_STAMP` u otro identificador único de ejecución en los nombres de archivo y manifiestos.
