@@ -69,6 +69,7 @@ No ejecutar ninguno de los dos scripts desde este repositorio. Implementar y pro
 - [ ] Generar un manifiesto por ejecución que incluya servicio, ruta del artefacto, tamaño, suma de comprobación, marca de tiempo y estado de validación.
 - [ ] Comprobar los resultados de las transferencias remotas y verificar el tamaño y la suma de comprobación remotos cuando sea posible.
 - [ ] Hacer que la sincronización con el segundo disco dependa únicamente de los artefactos validados de la ejecución actual, no de todos los archivos acumulados en `/root/backup`.
+  La versión local incluye `backup.sh`, `limpiar.sh`, `backup-settings.sh` y `env.example` del repositorio en el archivo del host, que luego se copia al segundo disco y a StorageBox. El `.env` del repositorio no se incluye por esa vía; no se crea una copia independiente de esa carpeta.
 - [x] Retirar la limpieza de paquetes y especialmente la ejecución no supervisada de `apt-get autoremove -y` de la ruta crítica del respaldo, o trasladarlas a una tarea de mantenimiento controlada por separado.
 - [ ] Garantizar que todos los directorios de volcado necesarios se declaren desde un único inventario de servicios; evitar omisiones manuales y bloques de servicios repetidos.
 

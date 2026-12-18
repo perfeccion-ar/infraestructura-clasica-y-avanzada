@@ -17,6 +17,8 @@ mkdir -p "$scratch/bin" "$scratch/tmp" "$scratch/home" "$scratch/state" "$scratc
 source "$script_dir/tests/mock-paths.sh"
 rewrite_backup_paths "$script_dir/backup.sh" "$scratch/backup.sh" "$scratch"
 cp "$script_dir/backup-settings.sh" "$scratch/backup-settings.sh"
+cp "$script_dir/limpiar.sh" "$scratch/limpiar.sh"
+cp "$script_dir/env.example" "$scratch/env.example"
 for name in certificados alb05 j h m2 balancer hetzner01 contabo1 site-eim; do
   mkdir -p "$scratch/root/backup/dumps/$name" "$scratch/mnt/disco2/root/backup/dumps/$name"
 done
@@ -39,6 +41,19 @@ ALB05_DB_PASSWORD='synthetic'
 BACKUP_DISK_UUID='1111-2222'
 BACKUP_DISK_FSTYPE='ext4'
 EOF
+if [[ "${1:-}" == host-scripts || "${1:-}" == host-scripts-hardlink-swap ]]; then printf 'synthetic-swap-secret\n' >"$scratch/.env.swp"; fi
+if [[ "${1:-}" == host-scripts ]]; then
+  mkdir -p "$scratch/fixture-etc" "$scratch/fixture-crontabs" "$scratch/fixture-legacy-scripts"
+  printf 'synthetic-config\n' >"$scratch/fixture-etc/config"
+  printf 'synthetic-crontab\n' >"$scratch/fixture-crontabs/root"
+  printf 'synthetic-legacy-script\n' >"$scratch/fixture-legacy-scripts/old-script"
+fi
+if [[ "${1:-}" == host-scripts-missing || "${1:-}" == host-scripts-symlink || "${1:-}" == host-scripts-hardlink || "${1:-}" == host-scripts-hardlink-swap ]]; then
+  /bin/rm -f -- "$scratch/env.example"
+  if [[ "${1:-}" == host-scripts-symlink ]]; then /bin/ln -s "$scratch/.env" "$scratch/env.example"; fi
+  if [[ "${1:-}" == host-scripts-hardlink ]]; then /bin/ln "$scratch/.env" "$scratch/env.example"; fi
+  if [[ "${1:-}" == host-scripts-hardlink-swap ]]; then /bin/ln "$scratch/.env.swp" "$scratch/env.example"; fi
+fi
 if [[ "${1:-}" == socket-alb05 ]]; then
   printf "BACKUP_DISK_UUID='1111-2222'\nBACKUP_DISK_FSTYPE='ext4'\n" >"$scratch/.env"
 fi
@@ -62,7 +77,7 @@ case "$name" in
     printf 'attempt\n' >>"$MOCK_MAIL_CALLS"; printf '%s\n' "$2" >"$MOCK_SUBJECT"; printf '%s\n' "$2" >>"$MOCK_SUBJECTS"; /bin/cat >"$MOCK_BODY"
     if [[ "$MOCK_CASE" == root-space-alert-fail && "$2" == *'root filesystem space'* ]]; then exit 42; fi
     if [[ ( "$MOCK_CASE" == disk-space-mail-fail || "$MOCK_CASE" == storage-space-mail-fail ) && "$2" == *'destination space'* ]]; then exit 42; fi ;;
-  stat) echo '0:600' ;;
+  stat) if [[ "${1:-}" == -c && "${2:-}" == '%h' ]]; then exec /usr/bin/stat "$@"; else echo '0:600'; fi ;;
   df)
     if [[ "$*" == "--output=avail -B1 $MOCK_MOUNTPOINT" ]]; then
       case "$MOCK_CASE" in
@@ -277,7 +292,26 @@ case "$name" in
       if [[ "$MOCK_CASE" == file-tarcheck-* && "$*" == *"${MOCK_CASE#file-tarcheck-}-files"* ]]; then exit 42; fi
       if [[ "$MOCK_CASE" == host-tarcheck && "$*" == *'.hetzner01.partial.'* ]]; then exit 42; fi
       if [[ "$MOCK_CASE" == container-tarcheck-* && "$*" == *".${MOCK_CASE#container-tarcheck-}-container.partial."* ]]; then exit 42; fi
-      exec /bin/tar "$@"
+      PATH=/usr/bin:/bin exec /bin/tar "$@"
+    fi
+    if [[ "$MOCK_CASE" == host-scripts && "${2:-}" == *'.hetzner01.partial.'* ]]; then
+      for required in /etc /var/spool/cron/crontabs/ "$MOCK_SCRIPT_DIR/root/scripts/"; do
+        found=0
+        for argument in "$@"; do [[ "$argument" != "$required" ]] || found=1; done
+        ((found)) || exit 42
+      done
+      for filename in backup.sh limpiar.sh backup-settings.sh env.example; do
+        found=0
+        for argument in "$@"; do [[ "$argument" != "$MOCK_SCRIPT_DIR/$filename" ]] || found=1; done
+        ((found)) || exit 42
+      done
+      for argument in "$@"; do
+        if [[ "$argument" == "$MOCK_SCRIPT_DIR/.env" || "$argument" == "$MOCK_SCRIPT_DIR/.env.swp" || "$argument" == "$MOCK_SCRIPT_DIR" || "$argument" == "$MOCK_SCRIPT_DIR/" ]]; then exit 90; fi
+      done
+      PATH=/usr/bin:/bin /bin/tar -czf "$2" \
+        "$MOCK_SCRIPT_DIR/fixture-etc" "$MOCK_SCRIPT_DIR/fixture-crontabs" "$MOCK_SCRIPT_DIR/fixture-legacy-scripts" \
+        "$MOCK_SCRIPT_DIR/backup.sh" "$MOCK_SCRIPT_DIR/limpiar.sh" "$MOCK_SCRIPT_DIR/backup-settings.sh" "$MOCK_SCRIPT_DIR/env.example"
+      exit $?
     fi
     [[ "$MOCK_CASE" != host-tar && "$MOCK_CASE" != all-artifacts-fail ]] || exit 42
     /bin/cp "$MOCK_ARCHIVE" "$2" ;;
@@ -316,11 +350,17 @@ chmod +x "$scratch/bin/mock"
 for command in mail stat df findmnt jq lxc gzip scp tar mktemp ln mkdir mount umount ssh rsync flock systemctl sha256sum sleep timeout; do
   ln -s mock "$scratch/bin/$command"
 done
+test_entry="$scratch/backup.sh"
+if [[ "${1:-}" == host-scripts-overlap ]]; then
+  mkdir -p "$scratch/root/scripts/nested"
+  cp "$scratch/backup.sh" "$scratch/limpiar.sh" "$scratch/backup-settings.sh" "$scratch/env.example" "$scratch/.env" "$scratch/root/scripts/nested/"
+  test_entry="$scratch/root/scripts/nested/backup.sh"
+fi
 run_mock_backup() {
   env -i HOME="$scratch/home" TMPDIR="$scratch/tmp" PATH="$scratch/bin:/usr/bin:/bin" \
     MOCK_CASE="${1:-}" MOCK_COMMANDS="$scratch/commands" MOCK_BODY="$scratch/mail-body" \
-    MOCK_SUBJECT="$scratch/mail-subject" MOCK_SUBJECTS="$scratch/mail-subjects" MOCK_MAIL_CALLS="$scratch/mail-calls" MOCK_ARCHIVE="$scratch/archive.tar.gz" MOCK_TMP="$scratch/tmp" MOCK_STATE="$scratch/state" MOCK_MOUNTED="$scratch/mounted" MOCK_MOUNTPOINT="$scratch/mnt/disco2" MOCK_SYNC_FILES="$scratch/sync-files" MOCK_OUTSIDE="$scratch/outside-sentinel" MOCK_UPLOAD_HASHES="$scratch/upload-hashes" MOCK_REMOTE_EXISTING="$scratch/remote-existing" MOCK_REMOTE_PARTIAL="$scratch/remote-partial-existing" MOCK_CONTABO_REMOTE="$scratch/remote-contabo" MOCK_CONTABO_STAGE="$scratch/remote-contabo-stage" \
-    /bin/bash "$scratch/backup.sh" >"$scratch/output" 2>&1
+    MOCK_SUBJECT="$scratch/mail-subject" MOCK_SUBJECTS="$scratch/mail-subjects" MOCK_MAIL_CALLS="$scratch/mail-calls" MOCK_ARCHIVE="$scratch/archive.tar.gz" MOCK_TMP="$scratch/tmp" MOCK_SCRIPT_DIR="$scratch" MOCK_STATE="$scratch/state" MOCK_MOUNTED="$scratch/mounted" MOCK_MOUNTPOINT="$scratch/mnt/disco2" MOCK_SYNC_FILES="$scratch/sync-files" MOCK_OUTSIDE="$scratch/outside-sentinel" MOCK_UPLOAD_HASHES="$scratch/upload-hashes" MOCK_REMOTE_EXISTING="$scratch/remote-existing" MOCK_REMOTE_PARTIAL="$scratch/remote-partial-existing" MOCK_CONTABO_REMOTE="$scratch/remote-contabo" MOCK_CONTABO_STAGE="$scratch/remote-contabo-stage" \
+    /bin/bash "$test_entry" >"$scratch/output" 2>&1
 }
 rc=0
 run_mock_backup "${1:-}" || rc=$?
@@ -451,6 +491,37 @@ if grep -F 'scp ' "$scratch/commands" | grep -Fq "hetzner01-$(date +%F).tar.gz";
 fi
 
 case "${1:-}" in
+  host-scripts)
+    if [[ "$rc" != 0 ]]; then
+      echo 'Host script archive failed' >&2
+      grep '^FAIL |' "$scratch/mail-body" >&2 || :
+      grep -E '^(tar|gzip|/bin/tar):' "$scratch/output" >&2 || :
+      exit 1
+    fi
+    mapfile -d '' -t host_archives < <(find "$scratch/root/backup/dumps/hetzner01" -maxdepth 1 -type f -name 'hetzner01-????-??-??_*.tar.gz' -print0)
+    [[ ${#host_archives[@]} == 1 ]] || { echo 'Expected one new host archive' >&2; exit 1; }
+    /bin/tar -tzf "${host_archives[0]}" >"$scratch/host-entries"
+    for filename in backup.sh limpiar.sh backup-settings.sh env.example; do
+      member="${scratch#/}/$filename"
+      grep -Fxq "$member" "$scratch/host-entries" || { echo 'New script missing from host archive' >&2; exit 1; }
+      /bin/tar -xOzf "${host_archives[0]}" "$member" | cmp -s "$scratch/$filename" - || { echo 'Archived script bytes changed' >&2; exit 1; }
+    done
+    for member in fixture-etc/config fixture-crontabs/root fixture-legacy-scripts/old-script; do
+      grep -Fxq "${scratch#/}/$member" "$scratch/host-entries" || { echo 'Existing host archive member was skipped' >&2; exit 1; }
+      /bin/tar -xOzf "${host_archives[0]}" "${scratch#/}/$member" | cmp -s "$scratch/$member" - || { echo 'Existing host archive member changed' >&2; exit 1; }
+    done
+    if grep -Eq '(^|/)\.env($|\.)' "$scratch/host-entries"; then echo 'Environment file was included in host archive' >&2; exit 1; fi
+    hash_line=$(/usr/bin/sha256sum -- "${host_archives[0]}")
+    grep -Fxq -- "$hash_line" "$scratch/upload-hashes" || { echo 'Host archive was not uploaded' >&2; exit 1; }
+    cmp -s "${host_archives[0]}" "$scratch/mnt/disco2/root/backup/dumps/hetzner01/${host_archives[0]##*/}" || { echo 'Host archive was not copied to disk two' >&2; exit 1; }
+    ;;
+  host-scripts-missing|host-scripts-symlink|host-scripts-hardlink|host-scripts-hardlink-swap|host-scripts-overlap)
+    [[ "$rc" != 0 ]] || { echo 'Unsafe script source reported success' >&2; exit 1; }
+    grep -Eq 'Reject (missing or unsafe backup script source|backup script directory inside an archived tree)' "$scratch/mail-body" || { echo 'Unsafe script source was not reported' >&2; exit 1; }
+    if grep -Eq '^tar -czf .*\.hetzner01\.partial\.' "$scratch/commands"; then echo 'Unsafe host archive was created' >&2; exit 1; fi
+    if grep -Eq '^scp .*/hetzner01/.*\.partial' "$scratch/commands"; then echo 'Unsafe host archive was uploaded' >&2; exit 1; fi
+    grep -Eq '^scp .*contabo1' "$scratch/commands" || { echo 'Independent contabo1 upload was skipped' >&2; exit 1; }
+    ;;
   disk-space-low|disk-space-after|disk-space-error|disk-space-invalid|disk-space-mail-fail|storage-space-low|storage-space-after|storage-space-error|storage-space-invalid|storage-space-impossible|storage-space-timeout|storage-space-mail-fail)
     if [[ "$1" == *-mail-fail ]]; then
       [[ "$rc" != 0 ]] || { echo 'Capacity alert delivery failure reported success' >&2; exit 1; }

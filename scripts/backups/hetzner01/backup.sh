@@ -629,9 +629,29 @@ capture_container_files() {
 }
 
 capture_host_files() {
-  local temporary final rc
+  local temporary final rc filename source_path canonical archived_tree archive_root links
+  local -a script_sources=()
   HOST_FILE_ARTIFACT=''
   if ! ensure_root_capacity 'host file archive'; then return 1; fi
+  for archived_tree in /etc /var/spool/cron/crontabs /root/scripts; do
+    if [[ -e "$archived_tree" || -L "$archived_tree" ]]; then
+      if ! archive_root=$(realpath -e -- "$archived_tree") ||
+         [[ "$archive_root" == / || "$SCRIPT_DIR" == "$archive_root" || "$SCRIPT_DIR" == "$archive_root/"* ]]; then
+        record_failure 'Reject backup script directory inside an archived tree' 1 "$LINENO"
+        return 1
+      fi
+    fi
+  done
+  for filename in backup.sh limpiar.sh backup-settings.sh env.example; do
+    source_path="$SCRIPT_DIR/$filename"
+    if [[ ! -f "$source_path" || -L "$source_path" || "$source_path" -ef "$SCRIPT_DIR/.env" ]] ||
+       ! canonical=$(realpath -e -- "$source_path") || [[ "$canonical" != "$source_path" ]] ||
+       ! links=$(stat -c '%h' -- "$source_path") || [[ "$links" != 1 ]]; then
+      record_failure 'Reject missing or unsafe backup script source' 1 "$LINENO"
+      return 1
+    fi
+    script_sources+=("$source_path")
+  done
   if temporary=$(mktemp '/root/backup/dumps/hetzner01/.hetzner01.partial.XXXXXXXX'); then
     :
   else
@@ -639,7 +659,7 @@ capture_host_files() {
     record_failure 'Create temporary host artifact hetzner01' "$rc" "$LINENO"
     return 1
   fi
-  if tar -czf "$temporary" /etc /var/spool/cron/crontabs/ /root/scripts/; then
+  if tar -czf "$temporary" /etc /var/spool/cron/crontabs/ /root/scripts/ "${script_sources[@]}"; then
     :
   else
     rc=$?

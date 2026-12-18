@@ -13,6 +13,8 @@ mkdir -p "$scratch/bin" "$scratch/tmp" "$scratch/home" "$scratch/root/scripts" \
 source "$script_dir/tests/mock-paths.sh"
 rewrite_backup_paths "$script_dir/backup.sh" "$scratch/backup.sh" "$scratch"
 cp "$script_dir/backup-settings.sh" "$scratch/backup-settings.sh"
+cp "$script_dir/limpiar.sh" "$scratch/limpiar.sh"
+cp "$script_dir/env.example" "$scratch/env.example"
 for name in certificados alb05 j h m2 balancer hetzner01; do
   mkdir -p "$scratch/root/backup/dumps/$name"
 done
@@ -34,7 +36,7 @@ case "$name" in
     printf '%s\n' "$3" >>"$MOCK_MAIL_RECIPIENTS"
     /bin/cat >"$MOCK_MAIL_BODY"
     [[ "${MOCK_MAIL_FAIL:-0}" != 1 ]] ;;
-  stat) echo '0:600' ;;
+  stat) if [[ "${1:-}" == -c && "${2:-}" == '%h' ]]; then exec /usr/bin/stat "$@"; else echo '0:600'; fi ;;
   df)
     if [[ "$*" == "--output=avail -B1 $MOCK_MOUNTPOINT" ]]; then printf 'Avail\n99999999999\n'; exit 0; fi
     [[ "$*" == '--output=avail -B1 /' ]] || exit 90
