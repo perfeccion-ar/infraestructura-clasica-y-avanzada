@@ -979,6 +979,96 @@ fi
 
 ### cp second disk ##################################################################################
 
+# Ordered evidence is append-only per service and destination. V1 manifests
+# remain unchanged and are never ordered retroactively. A leftover hardlink,
+# gap, unexpected entry, or changed manifest freezes this service's chain.
+ordered_manifest_matches() {
+  local record="$1" expected_hash="$2" canonical hash links
+  [[ -f "$record" && ! -L "$record" ]] || return 1
+  canonical=$(realpath -e -- "$record") || return 1
+  [[ "$canonical" == "$record" ]] || return 1
+  links=$(stat -c '%h' -- "$record") || return 1
+  [[ "$links" == 1 ]] || return 1
+  hash=$(sha256sum -- "$record") || return 1
+  [[ "${hash%% *}" == "$expected_hash" ]]
+}
+
+write_ordered_set() {
+  local disk="$1" service="$2" target="$3" record="$4"
+  local order_dir="$target/.backup-order-v1" entry name expected canonical links
+  local previous_record previous_hash actual temporary seq
+  local -a lines=()
+  local -A seen=()
+  local number=1
+
+  [[ -d "$target" && ! -L "$target" ]] || return 1
+  canonical=$(realpath -e -- "$target") || return 1
+  [[ "$canonical" == "$target" ]] || return 1
+  if [[ ! -e "$order_dir" && ! -L "$order_dir" ]]; then
+    mkdir -- "$order_dir" || return 1
+    sync -f -- "$target" || return 1
+  fi
+  [[ -d "$order_dir" && ! -L "$order_dir" ]] || return 1
+  canonical=$(realpath -e -- "$order_dir") || return 1
+  [[ "$canonical" == "$order_dir" ]] || return 1
+
+  for entry in "$order_dir"/* "$order_dir"/.[!.]* "$order_dir"/..?*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    printf -v expected '%010d' "$number"
+    name=${entry##*/}
+    [[ "$name" == "$expected" && -f "$entry" && ! -L "$entry" ]] || return 1
+    links=$(stat -c '%h' -- "$entry") || return 1
+    [[ "$links" == 1 ]] || return 1
+    mapfile -t lines <"$entry" || return 1
+    [[ ${#lines[@]} == 6 && "${lines[0]}" == backup-order-v1 &&
+       "${lines[1]}" == $'service\t'"$service" && "${lines[2]}" == $'destination\t'"$disk" &&
+       "${lines[3]}" == $'sequence\t'"$expected" && "${lines[4]}" == $'record\t'* &&
+       "${lines[5]}" == $'sha256\t'* ]] || return 1
+    previous_record=${lines[4]#*$'\t'}
+    previous_hash=${lines[5]#*$'\t'}
+    [[ "$previous_record" =~ ^\.backup-set-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}-[[:alnum:]]{8}\.manifest$ &&
+       "$previous_hash" =~ ^[0-9a-f]{64}$ && -z "${seen[$previous_record]:-}" ]] || return 1
+    seen["$previous_record"]=1
+    [[ -f "$target/$previous_record" && ! -L "$target/$previous_record" ]] || return 1
+    canonical=$(realpath -e -- "$target/$previous_record") || return 1
+    [[ "$canonical" == "$target/$previous_record" ]] || return 1
+    actual=$(sha256sum -- "$target/$previous_record") || return 1
+    [[ "${actual%% *}" == "$previous_hash" ]] || return 1
+    cmp -s -- "$entry" <(printf 'backup-order-v1\nservice\t%s\ndestination\t%s\nsequence\t%s\nrecord\t%s\nsha256\t%s\n' \
+      "$service" "$disk" "$expected" "$previous_record" "$previous_hash") || return 1
+    ((number += 1))
+    ((number <= 9999999999)) || return 1
+  done
+
+  name=${record##*/}
+  [[ "$record" == "$target/$name" && "$name" =~ ^\.backup-set-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}-[[:alnum:]]{8}\.manifest$ &&
+     -f "$record" && ! -L "$record" && -z "${seen[$name]:-}" ]] || return 1
+  canonical=$(realpath -e -- "$record") || return 1
+  [[ "$canonical" == "$record" ]] || return 1
+  actual=$(sha256sum -- "$record") || return 1
+  actual=${actual%% *}
+  [[ "$actual" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf -v seq '%010d' "$number"
+  temporary=$(mktemp "$order_dir/.pending.XXXXXXXX") || return 1
+  if ! printf 'backup-order-v1\nservice\t%s\ndestination\t%s\nsequence\t%s\nrecord\t%s\nsha256\t%s\n' \
+      "$service" "$disk" "$seq" "$name" "$actual" >"$temporary" || ! sync -f -- "$temporary"; then
+    rm -f -- "$temporary" || :
+    return 1
+  fi
+  # Keep the pending entry on an uncertain record, so later runs fail closed.
+  ordered_manifest_matches "$record" "$actual" || return 1
+  if ! ln -- "$temporary" "$order_dir/$seq"; then
+    rm -f -- "$temporary" || :
+    return 1
+  fi
+  # On an interrupted publication, the extra link deliberately freezes the
+  # chain until inspected; do not remove it after a failed durability check.
+  sync -f -- "$order_dir" || return 1
+  ordered_manifest_matches "$record" "$actual" || return 1
+  rm -f -- "$temporary" || return 1
+  sync -f -- "$target" || return 1
+}
+
 write_complete_set() {
   local disk="$1" service="$2" artifact target canonical hash temporary final rc i
   local -a artifacts=() hashes=() names=()
@@ -1055,6 +1145,9 @@ write_complete_set() {
   if [[ "$disk" == primary ]]; then
     for ((i=0; i<${#artifacts[@]}; i++)); do ARTIFACT_HASHES["${artifacts[$i]}"]="${hashes[$i]}"; done
     COMPLETE_LOCAL_SERVICES["$service"]=1
+  fi
+  if ! write_ordered_set "$disk" "$service" "$target" "$final"; then
+    record_failure "Publish ordered set evidence for ${service} on ${disk}" 1 "$LINENO"
   fi
 }
 

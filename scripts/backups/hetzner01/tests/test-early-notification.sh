@@ -105,6 +105,7 @@ case "$name" in
     else echo synthetic; fi ;;
   tar) if [[ "${1:-}" == -tzf ]]; then exec /bin/tar "$@"; else /bin/cp "$MOCK_ARCHIVE" "$2"; fi ;;
   mkdir) exec /bin/mkdir "$@" ;;
+  sync) : ;;
   flock) [[ "${MOCK_LOCK_FAIL:-0}" != 1 ]] ;;
   ssh)
     if [[ "$*" == *' df -Pk /home' ]]; then
@@ -115,7 +116,7 @@ case "$name" in
 esac
 EOF
 chmod +x "$scratch/bin/mock"
-for command in mail stat df findmnt jq lxc tar mkdir mount umount scp ssh rsync flock systemctl timeout; do
+for command in mail stat df findmnt jq lxc tar mkdir mount umount scp ssh rsync flock systemctl timeout sync; do
   ln -s mock "$scratch/bin/$command"
 done
 

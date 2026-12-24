@@ -67,6 +67,17 @@ for pair in 'j:joomlaeimbase' 'h:wordpresshostelbase' 'm2:moodle2_recuperada_con
 done
 printf 'historical-primary\n' >"$scratch/root/backup/dumps/site-eim/historical-backup"
 printf 'historical-secondary\n' >"$scratch/mnt/disco2/root/backup/dumps/site-eim/historical-backup"
+case "${1:-}" in
+  order-corrupt|order-gap|order-symlink)
+    order_dir="$scratch/root/backup/dumps/h/.backup-order-v1"
+    mkdir "$order_dir"
+    case "$1" in
+      order-corrupt) printf 'invalid\n' >"$order_dir/0000000001" ;;
+      order-gap) printf 'invalid\n' >"$order_dir/0000000002" ;;
+      order-symlink) ln -s "$scratch/outside-sentinel" "$order_dir/0000000001" ;;
+    esac
+    ;;
+esac
 
 cat >"$scratch/bin/mock" <<'EOF'
 #!/usr/bin/env bash
@@ -327,6 +338,19 @@ case "$name" in
     exec /bin/ln "$@" ;;
   sha256sum)
     if [[ "$MOCK_CASE" == set-hash-fail && "$*" == *'/m2/'* ]]; then exit 42; fi
+    if [[ "$MOCK_CASE" == order-record-race-after-check && "$*" == *"$MOCK_SCRIPT_DIR/root/backup/dumps/h/.backup-set-"* && "$*" == *'.manifest'* ]]; then
+      count=0; [[ ! -f "$MOCK_STATE/order-record-count" ]] || read -r count <"$MOCK_STATE/order-record-count"
+      count=$((count + 1)); printf '%s\n' "$count" >"$MOCK_STATE/order-record-count"
+      /usr/bin/sha256sum "$@"
+      if ((count == 2)); then printf 'external writer mutation\n' >>"${!#}"; fi
+      exit 0
+    fi
+    if [[ "$MOCK_CASE" == order-record-race && "$*" == *'/h/.backup-set-'* && "$*" == *'.manifest'* && ! -f "$MOCK_STATE/order-record-mutated" ]]; then
+      /usr/bin/sha256sum "$@"
+      printf 'external writer mutation\n' >>"${!#}"
+      : >"$MOCK_STATE/order-record-mutated"
+      exit 0
+    fi
     if [[ "$MOCK_CASE" == set-race-hash && "$*" == *'/certificados/'* && ! -f "$MOCK_STATE/race-mutated" ]]; then
       /usr/bin/sha256sum "$@"
       printf 'concurrent modification\n' >>"${!#}"
@@ -335,6 +359,10 @@ case "$name" in
     fi
     exec /usr/bin/sha256sum "$@" ;;
   mkdir) exec /bin/mkdir "$@" ;;
+  sync)
+    if [[ "$MOCK_CASE" == order-sync-fail && "$*" == *"$MOCK_SCRIPT_DIR/root/backup/dumps/h/.backup-order-v1/.pending."* ]]; then exit 42; fi
+    if [[ "$MOCK_CASE" == order-interrupted && "$*" == "-f -- $MOCK_SCRIPT_DIR/root/backup/dumps/h/.backup-order-v1" ]]; then exit 42; fi
+    : ;;
   timeout)
     [[ "${1:-}" == 20s ]] || exit 90
     if [[ "$MOCK_CASE" == storage-space-timeout ]]; then exit 124; fi
@@ -347,7 +375,7 @@ case "$name" in
 esac
 EOF
 chmod +x "$scratch/bin/mock"
-for command in mail stat df findmnt jq lxc gzip scp tar mktemp ln mkdir mount umount ssh rsync flock systemctl sha256sum sleep timeout; do
+for command in mail stat df findmnt jq lxc gzip scp tar mktemp ln mkdir mount umount ssh rsync flock systemctl sha256sum sleep timeout sync; do
   ln -s mock "$scratch/bin/$command"
 done
 test_entry="$scratch/backup.sh"
@@ -363,8 +391,19 @@ run_mock_backup() {
     /bin/bash "$test_entry" >"$scratch/output" 2>&1
 }
 rc=0
+if [[ "${1:-}" == order-clock ]]; then sed -i "s/^printf -v RUN_STAMP .*/RUN_STAMP=2026-12-31_23-59-59/" "$scratch/backup.sh"; fi
 run_mock_backup "${1:-}" || rc=$?
-if [[ "${1:-}" == rerun ]]; then run_mock_backup rerun || rc=$?; fi
+if [[ "${1:-}" == rerun || "${1:-}" == order-rerun ]]; then run_mock_backup "${1:-}" || rc=$?; fi
+if [[ "${1:-}" == order-clock ]]; then
+  sed -i 's/^RUN_STAMP=2026-12-31_23-59-59$/RUN_STAMP=2026-01-01_00-00-00/' "$scratch/backup.sh"
+  run_mock_backup "$1" || rc=$?
+fi
+if [[ "${1:-}" == order-tamper ]]; then
+  record=$(find "$scratch/root/backup/dumps/h" -maxdepth 1 -name '.backup-set-*.manifest' -type f -print -quit)
+  printf 'unexpected\n' >>"$record"
+  run_mock_backup "$1" || rc=$?
+fi
+if [[ "${1:-}" == order-interrupted ]]; then run_mock_backup "$1" || rc=$?; fi
 
 [[ -f "$scratch/mail-subject" ]] || { echo 'No notification was attempted' >&2; exit 1; }
 if [[ "${1:-}" == root-space-after-first || "${1:-}" == root-space-alert-fail ]]; then
@@ -414,7 +453,7 @@ if grep -Eq '^lxc exec .* -- apt-get (clean|autoclean|autoremove)' "$scratch/com
   echo 'Backup invoked package maintenance inside a container' >&2; exit 1
 fi
 expected_mails=1
-[[ "${1:-}" != rerun ]] || expected_mails=2
+[[ "${1:-}" != rerun && "${1:-}" != order-rerun && "${1:-}" != order-clock && "${1:-}" != order-tamper && "${1:-}" != order-interrupted ]] || expected_mails=2
 case "${1:-}" in disk-space-low|disk-space-after|disk-space-error|disk-space-invalid|disk-space-mail-fail|storage-space-low|storage-space-after|storage-space-error|storage-space-invalid|storage-space-impossible|storage-space-timeout|storage-space-mail-fail) expected_mails=2 ;; esac
 [[ $(wc -l <"$scratch/mail-calls") == "$expected_mails" ]] || { echo 'Incorrect notification count' >&2; exit 1; }
 if [[ "${1:-}" == container-signal-* ]]; then
@@ -491,6 +530,54 @@ if grep -F 'scp ' "$scratch/commands" | grep -Fq "hetzner01-$(date +%F).tar.gz";
 fi
 
 case "${1:-}" in
+  order-success|order-rerun|order-clock|order-corrupt|order-gap|order-symlink|order-sync-fail|order-tamper|order-interrupted|order-record-race|order-record-race-after-check)
+    if [[ "$1" == order-success || "$1" == order-rerun || "$1" == order-clock ]]; then
+      [[ "$rc" == 0 ]] || { echo 'Ordered evidence run failed' >&2; exit 1; }
+    else
+      [[ "$rc" != 0 ]] || { echo 'Unsafe ordered evidence reported success' >&2; exit 1; }
+      grep -Fq 'ordered set evidence for h on primary' "$scratch/mail-body" || { echo 'Ordered evidence failure not reported' >&2; exit 1; }
+      grep -Eq '^scp .*contabo1' "$scratch/commands" || { echo 'Independent backup work was skipped' >&2; exit 1; }
+    fi
+    expected=1; [[ "$1" != order-rerun && "$1" != order-clock && "$1" != order-tamper && "$1" != order-interrupted ]] || expected=2
+    for disk in primary second; do
+      root="$scratch/root/backup/dumps"
+      [[ "$disk" != second ]] || root="$scratch/mnt/disco2/root/backup/dumps"
+      for service in certificados alb05 j h m2 balancer hetzner01; do
+        if [[ "$disk" == primary && "$service" == h && "$1" != order-success && "$1" != order-rerun && "$1" != order-clock ]]; then continue; fi
+        dir="$root/$service/.backup-order-v1"
+        [[ -d "$dir" && ! -L "$dir" ]] || { echo 'Ordered evidence directory missing' >&2; exit 1; }
+        [[ $(find "$dir" -mindepth 1 -maxdepth 1 -type f | wc -l) == "$expected" ]] || { echo 'Wrong ordered evidence count' >&2; exit 1; }
+        for ((n=1; n<=expected; n++)); do
+          printf -v seq '%010d' "$n"
+          marker="$dir/$seq"
+          mapfile -t lines <"$marker"
+          [[ ${#lines[@]} == 6 && "${lines[0]}" == backup-order-v1 && "${lines[1]}" == $'service\t'"$service" && "${lines[2]}" == $'destination\t'"$disk" && "${lines[3]}" == $'sequence\t'"$seq" && "${lines[4]}" == $'record\t'* && "${lines[5]}" == $'sha256\t'* ]] || { echo 'Invalid ordered evidence' >&2; exit 1; }
+          record=${lines[4]#*$'\t'}; digest=${lines[5]#*$'\t'}
+          [[ "$record" == .backup-set-*.manifest && "$record" != */* && -f "$root/$service/$record" ]] || { echo 'Ordered evidence references an unsafe record' >&2; exit 1; }
+          actual=$(/usr/bin/sha256sum "$root/$service/$record"); [[ "${actual%% *}" == "$digest" ]] || { echo 'Ordered evidence record hash mismatch' >&2; exit 1; }
+        done
+      done
+    done
+    if [[ "$1" == order-corrupt ]]; then grep -Fxq invalid "$scratch/root/backup/dumps/h/.backup-order-v1/0000000001" || exit 1; fi
+    if [[ "$1" == order-gap ]]; then [[ ! -e "$scratch/root/backup/dumps/h/.backup-order-v1/0000000001" ]] || exit 1; fi
+    if [[ "$1" == order-symlink ]]; then [[ -L "$scratch/root/backup/dumps/h/.backup-order-v1/0000000001" ]] || exit 1; fi
+    if [[ "$1" == order-tamper || "$1" == order-interrupted ]]; then
+      [[ ! -e "$scratch/root/backup/dumps/h/.backup-order-v1/0000000002" ]] || { echo 'Uncertain chain was extended' >&2; exit 1; }
+    fi
+    if [[ "$1" == order-record-race ]]; then
+      [[ ! -e "$scratch/root/backup/dumps/h/.backup-order-v1/0000000001" ]] || { echo 'Stale ordered evidence was published' >&2; exit 1; }
+    fi
+    if [[ "$1" == order-record-race-after-check ]]; then
+      [[ $(/usr/bin/stat -c '%h' "$scratch/root/backup/dumps/h/.backup-order-v1/0000000001") == 2 ]] || { echo 'Changed manifest did not freeze the chain' >&2; exit 1; }
+    fi
+    if [[ "$1" == order-interrupted ]]; then
+      [[ $(/usr/bin/stat -c '%h' "$scratch/root/backup/dumps/h/.backup-order-v1/0000000001") == 2 ]] || { echo 'Interrupted publication lost its freeze marker' >&2; exit 1; }
+    fi
+    if [[ "$1" == order-clock ]]; then
+      grep -Fq '2026-12-31_23-59-59' "$scratch/root/backup/dumps/h/.backup-order-v1/0000000001" || exit 1
+      grep -Fq '2026-01-01_00-00-00' "$scratch/root/backup/dumps/h/.backup-order-v1/0000000002" || exit 1
+    fi
+    ;;
   host-scripts)
     if [[ "$rc" != 0 ]]; then
       echo 'Host script archive failed' >&2
