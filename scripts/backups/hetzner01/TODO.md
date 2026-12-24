@@ -1,5 +1,9 @@
 # Tareas pendientes de fiabilidad de las copias de seguridad de Hetzner01
 
+Guía de configuración y funcionamiento: [README.md](README.md).
+Las casillas marcadas indican el trabajo implementado y comprobado en el ámbito
+descrito; no implican que el despliegue ni la restauración real estén verificados.
+
 Alcance:
 
 - `backup.sh` — flujo de copia de seguridad de producción copiado de `/root/scripts/backup.sh`.
@@ -18,9 +22,11 @@ No ejecutar ninguno de los dos scripts desde este repositorio. Implementar y pro
 
 ## P0 — evitar copias de seguridad inválidas y limpiezas inseguras
 
-- [ ] Corregir la discrepancia del dispositivo usado para la limpieza. El script de copia de seguridad usa `/dev/nvme1n1p1`, mientras que el script de limpieza monta `/dev/nvme0n1p1`. Usar una configuración compartida e identificar el sistema de archivos de respaldo por UUID, no por un nombre de dispositivo que puede cambiar.
+- [x] Corregir la discrepancia del dispositivo usado para la limpieza. Ambos scripts usan configuración compartida e identifican el segundo disco por UUID y tipo de sistema de archivos; hay pruebas simuladas. El comportamiento de una versión desplegada concreta debe verificarse por separado.
 - [ ] Antes de borrar cualquier cosa, verificar el UUID esperado, el tipo de sistema de archivos, el punto de montaje y la estructura de directorios. No continuar si hay alguna discrepancia.
+  La validación precede al borrado de archivos de respaldo, pero la limpieza independiente de imágenes LXD ocurre antes de cargar esa configuración y verificar el montaje.
 - [ ] Añadir bloqueo y limpieza al recibir `EXIT` o señales en el script de limpieza para impedir ejecuciones concurrentes y garantizar que se desmonte todo disco montado por el script.
+  El bloqueo compartido y las trampas están implementados y cubiertos con simulaciones; un fallo de desmontaje se informa, pero no puede garantizarse que el sistema operativo lo complete.
 - [ ] Hacer que cada flujo de artefactos falle de forma segura: crear, validar, extraer y solo después subir. Un comando fallido debe impedir todos los pasos dependientes de ese artefacto.
 - [ ] Escribir los artefactos con nombres temporales únicos, validarlos y renombrarlos de forma atómica a sus rutas definitivas solo si todo se realizó correctamente.
 - [ ] Eliminar los artefactos parciales o inválidos del entorno local y de los contenedores después de una operación fallida. No subirlos a StorageBox ni copiarlos al segundo disco.
@@ -33,24 +39,25 @@ No ejecutar ninguno de los dos scripts desde este repositorio. Implementar y pro
 - [ ] Rotar todas las contraseñas y frases de acceso que estén incorporadas en los scripts copiados; considerarlas expuestas.
 - [ ] Eliminar las contraseñas de bases de datos y las frases de cifrado del código fuente y de los argumentos de línea de comandos. Cargarlas desde archivos de configuración o credenciales accesibles solo por root.
 - [ ] Garantizar que los resúmenes generados y los registros enviados por correo oculten las credenciales, los argumentos de comandos que contengan secretos y otros valores sensibles.
+  El correo envía un resumen en vez del log completo y evita incluir argumentos de comandos en los fallos registrados. El log local captura salida de comandos y no se ha demostrado una redacción general de todos los posibles secretos.
 - [ ] Revisar el historial del repositorio antes de publicar estos archivos. Si se incorporaron secretos en algún commit, eliminarlos del historial únicamente mediante un procedimiento de remediación de credenciales planificado explícitamente; la rotación sigue siendo obligatoria.
 
 ## P1 — gestión de retención y capacidad
 
-- [ ] Definir y documentar por separado la política de retención prevista para el disco local, el segundo disco y StorageBox.
+- [x] Definir y documentar por separado la política de retención prevista para el disco local, el segundo disco y StorageBox. Su integración real sigue pendiente de verificación.
   Política confirmada: conservar tres conjuntos completos identificables por servicio y disco; conservar las copias antiguas, incompletas o ambiguas para revisión manual y no borrar automáticamente en StorageBox hasta contar con evidencia fiable en ese destino.
   La versión local de `limpiar.sh` elimina únicamente conjuntos antiguos con registros de orden verificables, tras comprobar tres conjuntos más recientes en ese destino. Conserva los archivos no identificados y los manifiestos anteriores; una anomalía detiene la limpieza y requiere revisión manual. Valida los hashes leyendo los archivos, lo que puede tardar y generar carga considerable en ambos discos. Los registros de conjuntos eliminados se conservan para mantener el orden y reconocer una limpieza completada. Una interrupción durante el borrado puede dejar un conjunto parcial que requerirá revisión manual.
   La limpieza de imágenes LXD identificables sigue siendo independiente. Los manifiestos existentes no prueban el orden de ejecución; los nuevos registros de orden son separados por servicio y destino y no modifican los manifiestos anteriores. Los hashes no prueban que una restauración funcione. La integración real sigue pendiente; no ejecutar en producción hasta completar las verificaciones y coordinar con el operador.
   La prohibición de borrado automático también incluye los archivos temporales `.partial`: si una transferencia falla, se informa en el correo para su inspección manual.
   Excepción autorizada: tras una publicación exitosa, el script puede eliminar únicamente el directorio temporal que creó para esa transferencia si está vacío. No debe borrar archivos ni directorios con contenido.
   La prueba aportada por el operador indica que `mv -n` no sobrescribió un destino existente y devolvió código 1. El flujo de publicación usa un directorio temporal exclusivo y se verificó con simulaciones; falta comprobar la integración real. Excepción autorizada: `contabo1/backup-1-de-mes.tgz` mantiene su nombre fijo y se reemplaza después de completar la nueva subida. Si la publicación devuelve un resultado ambiguo, el correo advierte que el destino podría haberse reemplazado y que la carpeta temporal podría permanecer.
-- [ ] Añadir cobertura de retención para todas las familias actuales de copias de seguridad. El script de limpieza actualmente omite o cubre de forma incompleta servicios como `certificados`, `contabo1` y varias familias del segundo disco. `site-eim` fue retirado del respaldo activo; sus copias anteriores deben conservarse para revisión manual.
+- [ ] Completar y verificar la cobertura de retención para todas las familias actuales. La implementación ordenada incluye `certificados`, `alb05`, `j`, `h`, `m2`, `balancer` y `hetzner01` en ambos discos; la integración real sigue pendiente. `contabo1` usa la excepción remota de nombre fijo descrita arriba y no participa en esa retención. `site-eim` fue retirado del respaldo activo; sus copias anteriores deben conservarse para revisión manual.
 - [x] Eliminar la regla de limpieza duplicada `balancer-files-*`.
 - [ ] Identificar y eliminar las imágenes temporales huérfanas de LXD creadas por el respaldo, comprobando su pertenencia y evitando borrar imágenes en uso o de terceros.
   Las imágenes temporales usan alias con el formato `<contenedor>-backup-temporal-<fecha-hora>-<identificador>`. Si la publicación falla antes de asignar el alias, puede quedar una imagen sin ese nombre; el aviso por correo no demuestra por sí solo su pertenencia.
   La limpieza automática solo contempla imágenes privadas de contenedor con ese único alias y sin operaciones LXD activas; las imágenes sin alias o con otros alias se conservan para inspección manual.
-- [ ] Sustituir el procesamiento de la salida de `ls`, las expansiones sin comillas y `rm -fv $ARCHIVO` por una enumeración segura con caracteres nulos y eliminación con argumentos entrecomillados.
-- [ ] Ordenar los candidatos a retención según una política explícita de marcas de tiempo, en lugar de depender del orden de los nombres de archivo sin validarlos.
+- [x] Sustituir el procesamiento de la salida de `ls`, las expansiones sin comillas y `rm -fv $ARCHIVO` por enumeración y eliminación seguras; hay pruebas simuladas para rutas y nombres.
+- [x] Definir el orden de los candidatos sin depender del orden de los nombres de archivo. La política aceptada usa secuencias verificables por servicio y destino en lugar de marcas de tiempo; los registros históricos sin orden fiable se conservan.
 - [ ] Añadir un modo de simulación que muestre los archivos exactos y la cantidad de bytes que se eliminarían.
 - [ ] Rechazar la limpieza cuando una máscara no coincida con ningún archivo, coincida con una ruta inesperada o un directorio enlazado simbólicamente, o incluya cualquier elemento fuera de las raíces de respaldo configuradas.
 - [ ] Ejecutar la retención con suficiente anticipación para garantizar espacio para la siguiente copia de seguridad, conservando el último conjunto de restauración válido conocido hasta que se haya validado su reemplazo.
@@ -64,12 +71,14 @@ No ejecutar ninguno de los dos scripts desde este repositorio. Implementar y pro
 - [ ] Sustituir el comportamiento global de «registrar y continuar» por pasos explícitos que tengan en cuenta las dependencias. Los servicios independientes pueden continuar, pero las operaciones dependientes de extracción, subida y sincronización deben detenerse si falla su productor.
   Para el archivo de `m2`, la versión local realiza hasta dos reintentos de creación, con un minuto entre intentos. Si ninguno tiene éxito, informa el fallo y no sube el archivo parcial; el resto de los artefactos independientes continúa.
 - [ ] Mantener las garantías de recuperación de contenedores: cada contenedor detenido por el script debe reiniciarse tanto si hay éxito, fallo, señal o salida inesperada.
-- [ ] Usar alias temporales de imagen y rutas de artefactos únicos para que los datos obsoletos de una ejecución fallida no interfieran con la siguiente.
+- [x] Usar alias temporales de imagen y rutas de artefactos únicos para que los datos obsoletos de una ejecución fallida no interfieran con la siguiente; existen pruebas simuladas. Las imágenes sin alias identificable siguen pendientes de revisión manual.
 - [ ] Evitar que las ejecuciones repetidas el mismo día sobrescriban artefactos. Usar `RUN_STAMP` u otro identificador único de ejecución en los nombres de archivo y manifiestos.
 - [ ] Validar que cada artefacto esperado pertenezca a la ejecución actual antes de subirlo.
 - [ ] Generar un manifiesto por ejecución que incluya servicio, ruta del artefacto, tamaño, suma de comprobación, marca de tiempo y estado de validación.
+  Existen registros por servicio y destino con ejecución, nombres y hashes; no incluyen todos los campos pedidos, como tamaño y estado explícito.
 - [ ] Comprobar los resultados de las transferencias remotas y verificar el tamaño y la suma de comprobación remotos cuando sea posible.
 - [ ] Hacer que la sincronización con el segundo disco dependa únicamente de los artefactos validados de la ejecución actual, no de todos los archivos acumulados en `/root/backup`.
+  Los artefactos generados se sincronizan individualmente tras validarse; existen además sincronizaciones independientes de otras rutas.
   La versión local incluye `backup.sh`, `limpiar.sh`, `backup-settings.sh` y `env.example` del repositorio en el archivo del host, que luego se copia al segundo disco y a StorageBox. El `.env` del repositorio no se incluye por esa vía; no se crea una copia independiente de esa carpeta.
 - [x] Retirar la limpieza de paquetes y especialmente la ejecución no supervisada de `apt-get autoremove -y` de la ruta crítica del respaldo, o trasladarlas a una tarea de mantenimiento controlada por separado.
 - [ ] Garantizar que todos los directorios de volcado necesarios se declaren desde un único inventario de servicios; evitar omisiones manuales y bloques de servicios repetidos.
@@ -85,8 +94,8 @@ No ejecutar ninguno de los dos scripts desde este repositorio. Implementar y pro
 
 ## Pruebas necesarias antes del despliegue
 
-- [ ] Comprobar la sintaxis de ambos scripts con `bash -n`.
-- [ ] Añadir pruebas automatizadas con comandos destructivos y remotos simulados y directorios temporales fuera del repositorio.
+- [x] Comprobar la sintaxis de ambos scripts con `bash -n`. La batería simulada de la retención comprobó los archivos de shell individualmente.
+- [x] Añadir pruebas automatizadas con comandos destructivos y remotos simulados y directorios temporales fuera del repositorio. La batería documentada pasó 349 casos funcionales y 27 comprobaciones estáticas, más tres pruebas de regresión adicionales.
 - [ ] Demostrar que un fallo en `tar`, el volcado, la extracción, la validación o la subida no puede publicar un artefacto obsoleto o parcial.
 - [ ] Demostrar que la limpieza nunca borra fuera de una raíz de respaldo autorizada y conserva la cantidad configurada de conjuntos de restauración válidos.
 - [ ] Demostrar que un fallo de montaje, un UUID o punto de montaje incorrecto, las señales y una interrupción de rsync dejan el host en un estado seguro.
@@ -94,6 +103,7 @@ No ejecutar ninguno de los dos scripts desde este repositorio. Implementar y pro
 - [ ] Demostrar que las ejecuciones repetidas el mismo día no pueden sobrescribir ni reutilizar artefactos de una ejecución anterior.
 - [ ] Realizar un simulacro de restauración para cada clase de servicio: SQL más archivos, exportación completa de LXD, copia del segundo disco y copia de StorageBox. El operador realizará las pruebas manualmente en el futuro; mientras tanto, la restauración permanece sin verificar.
 - [ ] Desplegar primero en modo de simulación, revisar el plan completo y después habilitar los cambios en producción en un paso autorizado por separado.
+  El modo de simulación de limpieza aún no existe; no confundir las pruebas automatizadas con una simulación sobre los datos reales del servidor.
 
 ## Notas de despliegue
 
